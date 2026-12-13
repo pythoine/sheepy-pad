@@ -50,6 +50,8 @@ from PyQt6.QtGui import (
 )
 from PyQt6.QtWidgets import QPlainTextEdit, QTextEdit, QWidget
 
+from sheepy_pad.utf16_positions import Utf16Offsets, utf16_length
+
 
 @dataclass(frozen=True, slots=True)
 class HighlightRule:
@@ -136,13 +138,18 @@ class SourceHighlighter(QSyntaxHighlighter):
         return text_format
 
     def _apply_rules(self, text: str, rules: tuple[HighlightRule, ...]) -> None:
+        offsets = Utf16Offsets(text)
         for rule in rules:
             for match in rule.pattern.finditer(text):
                 if match.lastindex:
                     start, end = match.span(match.lastindex)
                 else:
                     start, end = match.span()
-                self.setFormat(start, end - start, rule.text_format)
+                self.setFormat(
+                    offsets.to_qt(start),
+                    offsets.to_qt(end) - offsets.to_qt(start),
+                    rule.text_format,
+                )
 
 
 class PythonHighlighter(SourceHighlighter):
@@ -222,6 +229,15 @@ class PythonHighlighter(SourceHighlighter):
 
     def highlightBlock(self, text: str) -> None:  # noqa: N802 - Qt API name
         self._apply_rules(text, self._rules)
+        offsets = Utf16Offsets(text)
+
+        def mark_string(start: int, end: int) -> None:
+            self.setFormat(
+                offsets.to_qt(start),
+                offsets.to_qt(end) - offsets.to_qt(start),
+                self._multiline_string_format,
+            )
+
         self.setCurrentBlockState(0)
 
         # State 1 = triple single-quoted string; state 2 = triple double-quoted.
@@ -249,27 +265,19 @@ class PythonHighlighter(SourceHighlighter):
             start += 3
             end_match = delimiter.search(text, start)
             if end_match is None:
-                self.setFormat(
-                    start - 3,
-                    len(text) - start + 3,
-                    self._multiline_string_format,
-                )
+                mark_string(start - 3, len(text))
                 self.setCurrentBlockState(state)
                 return
-            self.setFormat(
-                start - 3,
-                end_match.end() - start + 3,
-                self._multiline_string_format,
-            )
+            mark_string(start - 3, end_match.end())
             return
 
         state = 1 if delimiter is self._triple_single else 2
         end_match = delimiter.search(text, start)
         if end_match is None:
-            self.setFormat(0, len(text), self._multiline_string_format)
+            mark_string(0, len(text))
             self.setCurrentBlockState(state)
         else:
-            self.setFormat(0, end_match.end(), self._multiline_string_format)
+            mark_string(0, end_match.end())
 
 
 class ShellHighlighter(SourceHighlighter):
@@ -798,7 +806,7 @@ class CodeEditor(QPlainTextEdit):
         cursor = self.textCursor()
         document_length = max(0, self.document().characterCount() - 1)
         selected_length = abs(cursor.selectionEnd() - cursor.selectionStart())
-        resulting_length = document_length - selected_length + len(text)
+        resulting_length = document_length - selected_length + utf16_length(text)
         if resulting_length > self.MAX_DOCUMENT_CHARACTERS:
             self.paste_rejected.emit(
                 "The paste would exceed Sheepy Pad's document safety limit."
@@ -878,7 +886,7 @@ class CodeEditor(QPlainTextEdit):
         if self.isReadOnly():
             self.view_only_edit_attempt.emit()
             return False
-        if len(text) > self.MAX_DOCUMENT_CHARACTERS:
+        if utf16_length(text) > self.MAX_DOCUMENT_CHARACTERS:
             self.paste_rejected.emit(
                 "The replacement would exceed Sheepy Pad's document safety limit."
             )
@@ -1036,7 +1044,7 @@ class CodeEditor(QPlainTextEdit):
 
         if cursor.hasSelection():
             selected = cursor.selectedText().replace("\u2029", "\n")
-            addition = len(selected)
+            addition = utf16_length(selected)
             insertion = selected
             cursor.setPosition(cursor.selectionEnd())
         else:
@@ -1046,7 +1054,7 @@ class CodeEditor(QPlainTextEdit):
                 QTextCursor.MoveMode.KeepAnchor,
             )
             line = cursor.selectedText()
-            addition = len(line) + 1
+            addition = utf16_length(line) + 1
             insertion = "\n" + line
             cursor.clearSelection()
             cursor.movePosition(QTextCursor.MoveOperation.EndOfBlock)
@@ -1261,7 +1269,9 @@ class CodeEditor(QPlainTextEdit):
         cursor = self.textCursor()
         current_line = cursor.block().text()
         leading = current_line[: len(current_line) - len(current_line.lstrip())]
-        before_cursor = current_line[: cursor.positionInBlock()].rstrip()
+        # positionInBlock() is UTF-16; Python string slices are code points.
+        python_position = Utf16Offsets(current_line).to_python(cursor.positionInBlock())
+        before_cursor = current_line[:python_position].rstrip()
 
         if self._language == "python":
             increase_indent = before_cursor.endswith(":")

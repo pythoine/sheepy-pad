@@ -5,21 +5,26 @@
   "component_kind": "editor",
   "extensions": [
     ".py",
-    ".sh"
+    ".pyw",
+    ".sh",
+    ".bash",
+    ".zsh",
+    ".fish"
   ],
   "portable_command": [
     "main.py"
   ],
   "icon": "sheepy_pad/assets/icons/sheepy-pad.png",
-  "version": "0.4.2",
+  "version": "0.5.2",
   "publisher": "brunonlinespace",
-  "repository": "https://github.com/brunonlinespace/sheepy-pad",
-  "desktop_id": "io.github.brunonlinespace.sheepy-pad",
+  "repository": "https://github.com/pythoine/sheepy-pad",
+  "desktop_id": "sheepy-pad",
   "tagline": "Friendly. Fast. Focused.",
   "publisher_id": "brunonlinespace",
   "capabilities": {
     "routing": true,
     "open": true,
     "create": true
-  }
+  },
+  "appstream_id": "io.github.brunonlinespace.sheepy-pad"
 }

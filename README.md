@@ -1,5 +1,5 @@
 <p align="center">
-  <a href="https://github.com/brunonlinespace/sheepy-pad">
+  <a href="https://github.com/pythoine/sheepy-pad">
     <img
       src="sheepy_pad/assets/icons/sheepy-pad.png"
       alt="Sheepy Pad"
@@ -14,9 +14,9 @@
 
 Sheepy Pad is a lightweight desktop editor and launcher for runnable Python and shell scripts. It combines straightforward source editing, syntax-aware presentation, script execution, environment controls, and a type-aware snippet Library without introducing a project database or private source-file format.
 
-Current release: **0.4.2**
+Current release: **0.5.2**
 
-Repository: <https://github.com/brunonlinespace/sheepy-pad>
+Repository: <https://github.com/pythoine/sheepy-pad>
 
 ## What Sheepy Pad is
 
@@ -25,8 +25,8 @@ Sheepy Pad is designed for people who want to create, edit, check, and run indiv
 The supported document types are **Python (`.py`)**, **Python Windowed (`.pyw`)**, **Shell (`.sh`)**, **Bash (`.bash`)**, **Zsh (`.zsh`)**, and **Fish (`.fish`)**. Sheepy Pad deliberately does not become a general-purpose text editor, an integrated development environment, or a multi-file workspace manager.
 
 <p align="center">
-<img src="https://github.com/brunonlinespace/brunonlinespace/blob/a768c08b91922c7b8a5d0a190161a4e94dd42e04/suite-pythoine/screenshots-sheepy-pad/screenshot-sheepy-launcher.png" alt="Launcher" width="400"/>
-<img src="https://github.com/brunonlinespace/brunonlinespace/blob/a768c08b91922c7b8a5d0a190161a4e94dd42e04/suite-pythoine/screenshots-sheepy-pad/screenshot-sheepy-editor.png" alt="Editor" width="400"/>
+<img src="https://raw.githubusercontent.com/pythoine/.github/main/screenshots/sheepy-pad/screenshot-sheepy-launcher.png" alt="Launcher" width="400"/>
+<img src="https://raw.githubusercontent.com/pythoine/.github/main/screenshots/sheepy-pad/screenshot-sheepy-editor.png" alt="Editor" width="400"/>
 </p>
 
 ## Highlights
@@ -45,10 +45,10 @@ The supported document types are **Python (`.py`)**, **Python Windowed (`.pyw`)*
 - **Script Library** with **156 built-in snippets**, filtered to the current document type and accompanied by guidance.
 - Persistent favourites, user-defined snippets, and import/export of `.sheepysnippets` collections.
 - Library placement as **Left Sidebar**, **Right Sidebar**, or **Floating Only**.
-- Independent **Dark Editor** appearance and AppImage-only application-chrome theming.
+- Independent **Dark Editor** colours with native host application chrome.
 - Safe script-file saving, external-change checks, file-management actions, and configurable drag-and-drop destination.
 - Display of file path, cursor position, character count, encoding, Insert/Overwrite state, and executable status.
-- Bundled documentation, a Keyboard Shortcuts dialog, GitHub and issue links, and hardened Fedora AppImage packaging.
+- Root README documentation, a live searchable Keyboard Shortcuts dialog, GitHub and issue links.
 
 ## Interface
 
@@ -91,7 +91,7 @@ The code editor provides syntax-coloured source text, optional line numbers and 
 
 **Find** supports live highlighted results, match counts, optional case sensitivity, and next/previous navigation. **Replace** opens a separate modeless dialog with Replace and Replace All controls. **Go to Line** moves directly to a chosen source line.
 
-Search is bounded to **10,000 matches**. Files larger than **25 MiB** are not opened, and oversized saves are rejected. The 0.4.2 editor also avoids excessive blank scrolling below the end of a document and keeps the line-number gutter above a visible horizontal scrollbar.
+Search is bounded to **10,000 matches**. Files larger than **25 MiB** are not opened, and oversized saves are rejected. The 0.5.2 editor also avoids excessive blank scrolling below the end of a document and keeps the line-number gutter above a visible horizontal scrollbar.
 
 ## Script execution
 
@@ -142,7 +142,7 @@ Sheepy Pad opens and saves ordinary supported script files, without storing thei
 
 **File → More Actions** provides Open in External Editor, Rename, Delete File, Duplicate File, and Open Containing Folder. **File → Properties** displays information about the active file. Duplicate File writes a separate copy; it does not replace the active editor with the duplicate.
 
-**View → File Drag and Drop** provides two behaviors:
+**View → App Drag-and-Drop** provides two behaviors:
 
 - **Opens on Active Window** — use the existing editor, subject to the usual unsaved-change checks.
 - **Opens on New Window** — open accepted scripts in separate Sheepy Pad windows.
@@ -172,7 +172,7 @@ View Only is an editor protection mode, not an operating-system permission chang
 
 **View → Dark Editor** independently changes the editor canvas, line-number gutter, syntax colours, selection, and search highlighting. It is enabled by default and is available independently of the application-chrome theme.
 
-When running as an AppImage with the bundled theme files, **View → Dark Mode** switches between dark and light application chrome. AppImage launches also accept a one-launch `--appimage-theme dark`, `light`, or `system` choice. Ordinary source runs otherwise use the host Qt/desktop appearance.
+Application controls use the native host Qt/desktop appearance. **Dark Editor** affects the editor only.
 
 Word Wrap, Line Numbers, Status Bar, Menu Only, Layout, Library placement, and display font are configurable. The status bar displays the active path, Insert/Overwrite state, executable-permission status, line/column/character information, and encoding.
 
@@ -214,6 +214,7 @@ The complete in-application reference is available under **Help → Keyboard Sho
 Sheepy Pad requires Python 3 and **PyQt6 6.6 or later, below PyQt6 7**. Its source-portable layout contains:
 
 ```text
+README.md
 main.py
 suite-pythoine-component.json
 sheepy_pad/
@@ -238,29 +239,6 @@ python main.py first.py second.sh
 
 When multiple supported paths are supplied, the first is opened in the initial window and subsequent files open in separate Sheepy Pad windows.
 
-## Building the AppImage
-
-The Fedora AppImage builder is included in the source tree:
-
-```bash
-./sheepy_pad/packaging/fedora/build-appimage.sh
-```
-
-The builder targets native **x86_64** and **aarch64** builds on **Fedora 43/44**. It is deliberately non-privileged, checks host prerequisites, runs source/release QA, creates an isolated Python build environment, freezes the application with PyInstaller, assembles and checks the AppDir, and smoke-tests the completed AppImage.
-
-Expected outputs are written under `sheepy_pad/dist/`:
-
-```text
-Sheepy-Pad-0.4.2-<arch>.AppImage
-Sheepy-Pad-0.4.2-<arch>.AppImage.sha256
-Sheepy-Pad-0.4.2-<arch>.build-info.txt
-Sheepy-Pad-0.4.2-<arch>.build-python-lock.txt
-```
-
-The builder rejects unexpected Qt PDF, Qt PrintSupport, and Qt WebEngine payloads and validates the packaged runtime under system, dark, and light theme modes. Formal release builds require an explicitly pinned `appimagetool` SHA-256.
-
-Do not normally run the builder with `sudo` or as root. More detailed host preparation and release-build options are documented in `sheepy_pad/docs/BUILDING.md`.
-
 ## Validation
 
 Run the canonical static/source QA entrypoint with:
@@ -269,7 +247,7 @@ Run the canonical static/source QA entrypoint with:
 bash sheepy_pad/qa/static-qa.sh
 ```
 
-The retained checks cover application/version identity, file handling, runtime and script-library contracts, editor behavior, source/package structure, AppImage rules, and source-manifest integrity. The AppImage builder performs additional packaged-runtime and theme smoke checks.
+The retained checks cover application/version identity, file handling, runtime and script-library contracts, editor behavior, source layout, native UI, and source-manifest integrity.
 
 ## Configuration
 
@@ -301,12 +279,13 @@ It does not provide project/workspace databases, document tabs, debugging, depen
 
 Sheepy Pad is licensed under the **GNU General Public License v3.0 or later**.
 
-See `sheepy_pad/LICENSE` for the complete license text.
+See `LICENSE` for the complete license text.
 
 ## Links
 
-- Sheepy Pad: <https://github.com/brunonlinespace/sheepy-pad>
-- Issues: <https://github.com/brunonlinespace/sheepy-pad/issues>
-- GitHub profile: <https://github.com/brunonlinespace/>
+- Sheepy Pad: <https://github.com/pythoine/sheepy-pad>
+- Issues: <https://github.com/pythoine/sheepy-pad/issues>
+- Suite Pythoine: <https://github.com/pythoine/suite>
+- Publisher: <https://github.com/brunonlinespace/>
 
 Copyright © 2026 Bruno Machado.

@@ -9,12 +9,6 @@ export PYTHONDONTWRITEBYTECODE=1
 python3 "$PROGRAM_ROOT/tools/release_check.py"
 (cd "$PROJECT_ROOT" && python3 -m unittest discover -s sheepy_pad/tests -v)
 
-for script in \
-    "$PROGRAM_ROOT/packaging/fedora/build-appimage.sh" \
-    "$PROGRAM_ROOT/packaging/fedora/install-build-deps.sh" \
-    "$PROGRAM_ROOT/packaging/fedora/test-appimage.sh" \
-    "$PROGRAM_ROOT/portable/run-sheepy-pad.sh"; do
-    bash -n "$script"
-done
+bash -n "$PROGRAM_ROOT/portable/run-sheepy-pad.sh"
 
 printf 'Sheepy Pad static QA passed.\n'

@@ -71,28 +71,6 @@ class RuntimePaths:
     def icon_path(self) -> Path:
         return self.resource_root / "icons" / "sheepy-pad.png"
 
-
-    @property
-    def appimage_theme_paths(self) -> dict[str, Path]:
-        """Return bundled AppImage QSS files, or an empty mapping elsewhere."""
-        if not self.running_as_appimage:
-            return {}
-        appdir_value = os.environ.get(APPDIR_ENVIRONMENT_VARIABLE)
-        if not appdir_value:
-            return {}
-        style_root = (
-            Path(appdir_value).resolve()
-            / "usr"
-            / "share"
-            / "sheepy-pad"
-            / "styles"
-        )
-        resources = {
-            "dark": style_root / "breeze-dark.qss",
-            "light": style_root / "breeze-light.qss",
-        }
-        return resources if all(path.is_file() for path in resources.values()) else {}
-
     @property
     def config_path(self) -> Path:
         return self.config_root / "sheepy-pad.json"

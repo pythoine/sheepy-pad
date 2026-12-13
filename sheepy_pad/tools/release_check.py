@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Static release checks for Sheepy Pad 0.4.2."""
+"""Static release checks for Sheepy Pad 0.5.2."""
 
 from __future__ import annotations
 
@@ -7,7 +7,6 @@ import ast
 import hashlib
 import os
 import struct
-import xml.etree.ElementTree as ET
 from pathlib import Path
 
 PROGRAM_ROOT = Path(__file__).resolve().parents[1]
@@ -16,7 +15,7 @@ ICON_SIZES = (16, 24, 32, 48, 64, 128, 256, 512)
 OFFICIAL_MASTER_SHA256 = "9e6a96bccacfa8019a7cd8f6439895841204255a0e5dc9d81eb8d8d82117bb5a"
 IGNORED_GENERATED_DIRS = {".git", ".venv", "venv", "build", "dist"}
 # Approved public README, normalised only for future release-version changes.
-APPROVED_README_NORMALIZED_SHA256 = "1fab15bb80a228c7feb01144932b418838be4a0b2123bb3229f0590dfa048976"
+APPROVED_README_NORMALIZED_SHA256 = "97f341519789caf80b5277708d1d6e726c0633e5e9c1e6f2fc91fdafb4d94747"
 
 
 def fail(message: str) -> None:
@@ -47,26 +46,25 @@ def main() -> int:
     # Portable source root includes the approved public README beside
     # the launcher, Suite manifest, and program tree.
     root_entries = {path.name for path in SOURCE_ROOT.iterdir() if path.name != "__pycache__"}
-    if root_entries != {"main.py", "README.md", "suite-pythoine-component.json", "sheepy_pad"}:
-        fail(f"source root must contain only main.py, README.md, suite-pythoine-component.json and sheepy_pad/: {sorted(root_entries)}")
+    if root_entries != {"main.py", "README.md", "LICENSE", "suite-pythoine-component.json", "sheepy_pad"}:
+        fail(f"source root must contain only main.py, README.md, LICENSE, suite-pythoine-component.json and sheepy_pad/: {sorted(root_entries)}")
 
     required_program_entries = {
         "__init__.py",
         "app.py",
         "code_editor.py",
         "file_io.py",
+        "preferences_store.py",
         "runtime_launcher.py",
         "runtime_paths.py",
         "script_runtime.py",
         "script_library.py",
         "assets",
         "docs",
-        "packaging",
-        "portable",
+                "portable",
         "tests",
         "tools",
         "requirements.txt",
-        "LICENSE",
         ".gitignore",
         "SOURCE_MANIFEST.sha256",
         "sheepy-pad.json",
@@ -80,9 +78,9 @@ def main() -> int:
     if not readme.is_file():
         fail("approved public source-root README.md is missing")
     readme_bytes = readme.read_bytes()
-    if b"0.4.2" not in readme_bytes:
-        fail("public README is not updated to release 0.4.2")
-    normalized_readme = readme_bytes.replace(b"0.4.2", b"@VERSION@")
+    if b"0.5.2" not in readme_bytes:
+        fail("public README is not updated to release 0.5.2")
+    normalized_readme = readme_bytes.replace(b"0.5.2", b"@VERSION@")
     if hashlib.sha256(normalized_readme).hexdigest() != APPROVED_README_NORMALIZED_SHA256:
         fail("locked public README.md changed beyond release version numbers")
 
@@ -105,12 +103,12 @@ def main() -> int:
     init_source = (PROGRAM_ROOT / "__init__.py").read_text(encoding="utf-8")
     if 'APP_NAME = "Sheepy Pad"' not in init_source:
         fail("canonical application name is not Sheepy Pad")
-    if 'APP_VERSION = "0.4.2"' not in init_source:
-        fail("canonical application version is not 0.4.2")
+    if 'APP_VERSION = "0.5.2"' not in init_source:
+        fail("canonical application version is not 0.5.2")
     for fragment in (
         'APP_ID = "sheepy-pad"',
         'PUBLISHER_ID = "brunonlinespace"',
-        'DESKTOP_ID = "io.github.brunonlinespace.sheepy-pad"',
+        'DESKTOP_ID = "sheepy-pad"',
     ):
         if fragment not in init_source:
             fail(f"canonical application identity fragment missing: {fragment}")
@@ -124,10 +122,10 @@ def main() -> int:
     expected_identity = {
         "name": "Sheepy Pad",
         "id": "sheepy-pad",
-        "version": "0.4.2",
+        "version": "0.5.2",
         "publisher_id": "brunonlinespace",
-        "desktop_id": "io.github.brunonlinespace.sheepy-pad",
-        "repository": "https://github.com/brunonlinespace/sheepy-pad",
+        "desktop_id": "sheepy-pad",
+        "repository": "https://github.com/pythoine/sheepy-pad",
         "tagline": "Friendly. Fast. Focused.",
     }
     for key, expected in expected_identity.items():
@@ -144,16 +142,17 @@ def main() -> int:
         "name": "Sheepy Pad",
         "description": "A lightweight Python and shell-script editor.",
         "component_kind": "editor",
-        "extensions": [".py", ".sh"],
+        "extensions": [".py", ".pyw", ".sh", ".bash", ".zsh", ".fish"],
         "portable_command": ["main.py"],
         "icon": "sheepy_pad/assets/icons/sheepy-pad.png",
-        "version": "0.4.2",
+        "version": "0.5.2",
         "publisher": "brunonlinespace",
-        "repository": "https://github.com/brunonlinespace/sheepy-pad",
-        "desktop_id": "io.github.brunonlinespace.sheepy-pad",
+        "repository": "https://github.com/pythoine/sheepy-pad",
+        "desktop_id": "sheepy-pad",
         "tagline": "Friendly. Fast. Focused.",
         "publisher_id": "brunonlinespace",
         "capabilities": {"routing": True, "open": True, "create": True},
+        "appstream_id": "io.github.brunonlinespace.sheepy-pad",
     }
     if component != expected_component:
         fail("Suite Pythoine component manifest does not match the canonical Sheepy Pad contract")
@@ -163,12 +162,76 @@ def main() -> int:
         fail("root launcher is not location-independent through sheepy_pad.app")
 
     app_source = (PROGRAM_ROOT / "app.py").read_text(encoding="utf-8")
+    persistence_source = (PROGRAM_ROOT / "preferences_store.py").read_text(encoding="utf-8")
+    for fragment in (
+        "def save_preferences(", "def _exclusive_lock(",
+        "class PreferencesConflictError", "class PreferencesWriteError",
+        "with _exclusive_lock(path):", "os.replace(temporary, path)",
+    ):
+        if fragment not in persistence_source:
+            fail(f"0.5.2 preference persistence fragment missing: {fragment}")
+    for fragment in (
+        "copy.deepcopy(self._preferences_payload())",
+        "self._preferences_baseline = copy.deepcopy(data)",
+        "len(self.custom_library_entries) >= MAX_CUSTOM_SNIPPETS",
+        "validate_snippet_collection(data)",
+        "len(combined) > MAX_CUSTOM_SNIPPETS",
+        "self._resolve_preferences_conflict_on_close()",
+        "self._resolve_unsaved_preferences_on_close(error)",
+        "disk_baseline=self._preferences_disk_baseline",
+        "len(profiles) >= 8",
+    ):
+        if fragment not in app_source:
+            fail(f"0.5.2 persistence or import protection missing: {fragment}")
+    # 0.5.2 execution-tool scope: prevent restoration of blocking checks or
+    # the empty-Path('.') fallback, and keep runtime variable values exact.
+    runtime_source = (PROGRAM_ROOT / "script_runtime.py").read_text(encoding="utf-8")
+    for fragment in (
+        "class SyntaxLintDialog(QDialog):",
+        "self._process = QProcess(self)",
+        "self._process.readyReadStandardOutput.connect(self._read_output)",
+        "self._timeout.timeout.connect(self._timed_out)",
+        "SYNTAX_TIMEOUT_MS = 15_000",
+        "LINT_TIMEOUT_MS = 30_000",
+        "validated_working_directory(directory_input.text())",
+        "validated_working_directory(working_input.text())",
+    ):
+        if fragment not in app_source:
+            fail(f"0.5.2 execution-tool correction missing: {fragment}")
+    syntax_body = app_source.split("    def syntax_lint_check(self) -> bool:", 1)[1].split(
+        "    def _start_script_with_settings(", 1)[0]
+    if "subprocess.run(" in syntax_body:
+        fail("blocking subprocess.run restored in Syntax / Lint Check")
+    for fragment in ('raw_line.split("=", 1)', "def validated_working_directory(",
+                     "candidate.is_dir()"):
+        if fragment not in runtime_source:
+            fail(f"0.5.2 runtime correction missing: {fragment}")
+
+    # 0.5.2 Unicode boundaries and internal-documentation truthfulness.
+    utf16_source = (PROGRAM_ROOT / "utf16_positions.py").read_text(encoding="utf-8")
+    for fragment in ("class Utf16Offsets:", "def to_qt(", "def to_python(",
+                     "def utf16_length("):
+        if fragment not in utf16_source:
+            fail(f"0.5.2 UTF-16 offset conversion missing: {fragment}")
+    for fragment in ("matches.append((offsets.to_qt(start), offsets.to_qt(end)))",
+                     "Utf16Offsets(text).to_qt(cursor_offset)",
+                     "cursor.setPosition(Utf16Offsets(text).to_qt(int(cursor_offset)))"):
+        if fragment not in app_source:
+            fail(f"0.5.2 Qt cursor boundary missing: {fragment}")
+    internal_help = (PROGRAM_ROOT / "docs" / "README.md").read_text(encoding="utf-8")
+    building = (PROGRAM_ROOT / "docs" / "BUILDING.md").read_text(encoding="utf-8")
+    for name, content in (("Help", internal_help), ("Building", building)):
+        if "suite-pythoine-component.json" not in content or "README.md" not in content:
+            fail(f"0.5.2 {name} source-root documentation is incomplete")
+    if not (PROGRAM_ROOT / "docs" / "AUDIT_0.4.9.md").is_file():
+        fail("0.5.2 final audit register missing")
+
     editor_source = (PROGRAM_ROOT / "code_editor.py").read_text(encoding="utf-8")
     paths_source = (PROGRAM_ROOT / "runtime_paths.py").read_text(encoding="utf-8")
     launcher_source = (PROGRAM_ROOT / "runtime_launcher.py").read_text(encoding="utf-8")
 
     required_app_fragments = (
-        'GITHUB_URL = "https://github.com/brunonlinespace/sheepy-pad"',
+        'GITHUB_URL = "https://github.com/pythoine/sheepy-pad"',
         'return f"{subject} — {APP_NAME}"',
         'application.setDesktopFileName("sheepy-pad")',
         'Friendly. Fast. Focused.',
@@ -213,14 +276,13 @@ def main() -> int:
         '"Delete File"',
         'f"Ln: {current_line}/{total_lines}, "',
         'f"Col: {current_column}, Char: {total_characters}"',
-        'os.environ["SHEEPY_PAD_APPIMAGE_THEME"]',
         'self.workspace_stack = QStackedWidget(self)',
         '"Start a Document"',
         'host.setEnabled(self.document_active)',
         'action.setEnabled(False)',
         '"Dark Editor"',
         'self.editor.set_color_scheme("dark" if self.dark_editor else "light")',
-        'self.view_menu.addMenu("File Drag and Drop")',
+        'self.view_menu.addMenu("App Drag-and-Drop")',
         '"Opens on Active Window"',
         '"Opens on New Window"',
         'QKeySequence("Ctrl+Shift+X")',
@@ -252,8 +314,7 @@ def main() -> int:
         '("left", "Left Sidebar")',
         '("right", "Right Sidebar")',
         '("disabled", "Floating Only")',
-        'self.runtime_paths.package_root / "docs" / "README.md"',
-        '/ "sheepy-pad" / "README.md"',
+        'self.runtime_paths.launcher_root / "README.md"',
     )
     for fragment in required_app_fragments:
         if fragment not in app_source:
@@ -302,7 +363,6 @@ def main() -> int:
         'PYTHON_OVERRIDE_VARIABLE = "SHEEPY_PAD_PYTHON"',
         'SHELL_OVERRIDE_VARIABLE = "SHEEPY_PAD_SHELL"',
         'EDITOR_OVERRIDE_VARIABLE = "SHEEPY_PAD_EDITOR"',
-        '"SHEEPY_PAD_APPIMAGE_THEME"',
         'def resolve_interpreter(',
         'def detected_shebang(',
         'extra_arguments: tuple[str, ...] = ()',
@@ -324,7 +384,7 @@ def main() -> int:
         "self.centerCursor()",
     ):
         if fragment not in editor_source:
-            fail(f"0.4.2 editor scrolling/gutter corrective missing: {fragment}")
+            fail(f"0.5.2 editor scrolling/gutter corrective missing: {fragment}")
     if "self.setCenterOnScroll(True)" in editor_source:
         fail("legacy global center-on-scroll remains enabled")
     for colour in ("#ffffff", "#202124", "#7b2f91", "#a31515", "#2e7d32"):
@@ -455,153 +515,16 @@ def main() -> int:
             fail(f"missing or invalid Sheepy Pad {size}px icon")
     if (icon_root / "sheepy-pad.png").read_bytes() != (icon_root / "sheepy-pad-512.png").read_bytes():
         fail("main Sheepy Pad icon is not the 512px asset")
-    if (PROGRAM_ROOT / "packaging" / "appimage" / "sheepy-pad.png").read_bytes() != (icon_root / "sheepy-pad-512.png").read_bytes():
-        fail("AppImage root icon does not match the approved 512px asset")
 
-    desktop_path = PROGRAM_ROOT / "packaging" / "appimage" / "sheepy-pad.desktop"
-    desktop = desktop_path.read_text(encoding="utf-8")
-    for fragment in (
-        "Name=Sheepy Pad",
-        "Exec=sheepy-pad %F",
-        "Icon=sheepy-pad",
-        "StartupWMClass=sheepy-pad",
-        "Categories=Development;",
-    ):
-        if fragment not in desktop:
-            fail(f"desktop metadata fragment missing: {fragment}")
-    categories = next((line for line in desktop.splitlines() if line.startswith("Categories=")), "")
-    if categories.count(";") != 1:
-        fail("desktop entry must declare exactly one main category")
-
-    metainfo_path = PROGRAM_ROOT / "packaging" / "appimage" / "io.github.brunonlinespace.sheepy-pad.metainfo.xml"
-    try:
-        ET.parse(metainfo_path)
-    except ET.ParseError as exc:
-        fail(f"invalid AppStream XML: {exc}")
-    metainfo = metainfo_path.read_text(encoding="utf-8")
-    for fragment in (
-        "<id>io.github.brunonlinespace.sheepy-pad</id>",
-        "<name>Sheepy Pad</name>",
-        "https://github.com/brunonlinespace/sheepy-pad",
-        "<binary>sheepy-pad</binary>",
-    ):
-        if fragment not in metainfo:
-            fail(f"AppStream identity fragment missing: {fragment}")
-
-    apprun = (PROGRAM_ROOT / "packaging" / "appimage" / "AppRun").read_text(encoding="utf-8")
-    for fragment in (
-        'BUNDLE="$APPDIR/usr/lib/sheepy-pad"',
-        'EXECUTABLE="$BUNDLE/sheepy-pad"',
-        'export SHEEPY_PAD_APPIMAGE_THEME="dark"',
-        'export SHEEPY_PAD_APPIMAGE_THEME="light"',
-        'export SHEEPY_PAD_APPIMAGE_THEME="system"',
-    ):
-        if fragment not in apprun:
-            fail(f"AppRun fragment missing: {fragment}")
-
-    build_script = (PROGRAM_ROOT / "packaging" / "fedora" / "build-appimage.sh").read_text(encoding="utf-8")
-    for fragment in (
-        'umask 022',
-        'APP_NAME="Sheepy Pad"',
-        'APP_ID="sheepy-pad"',
-        'APP_VERSION="0.4.2"',
-        'PROGRAM_ROOT="$(cd -- "${SCRIPT_DIR}/../.." && pwd -P)"',
-        'PROJECT_ROOT="$(cd -- "${PROGRAM_ROOT}/.." && pwd -P)"',
-        'APPIMAGE="${DIST_DIR}/Sheepy-Pad-${APP_VERSION}-${ARCH}.AppImage"',
-        'x86_64) HOST_ARCH="x86_64"',
-        'aarch64|arm64) HOST_ARCH="aarch64"',
-        'SHEEPY_PAD_ALLOW_UNSUPPORTED_HOST',
-        'SHEEPY_PAD_RELEASE_BUILD',
-        'check_non_privileged_policy()',
-        'check_host_prerequisites()',
-        'clean_source_python_caches()',
-        'COMPONENT_MANIFEST="${PROJECT_ROOT}/suite-pythoine-component.json"',
-        'PROJECT_MANIFEST="${PROGRAM_ROOT}/sheepy-pad.json"',
-        'BUILD_REQUIREMENTS="${PROGRAM_ROOT}/packaging/pyinstaller/build-requirements.txt"',
-        'validate_build_root()',
-        'BUILD_ROOT must be a child directory beneath',
-        'Unsafe BUILD_ROOT outside',
-        'SOURCE_MANIFEST="${PROGRAM_ROOT}/SOURCE_MANIFEST.sha256"',
-        'PUBLIC_README="${PROJECT_ROOT}/README.md"',
-        '"$PUBLIC_README"',
-        'README.md SHA-256:',
-        '"$FINAL_APPDIR/usr/share/doc/sheepy-pad/PUBLIC-README.md"',
-        'STATIC_QA="${PROGRAM_ROOT}/qa/static-qa.sh"',
-        'bash "$STATIC_QA"',
-        'PYTHONPYCACHEPREFIX="${BUILD_ROOT}/pycache"',
-        '-m compileall -q',
-        '"$VENV/bin/python" -m pip check',
-        'validate_desktop_entry_basic()',
-        'validate_appstream_basic()',
-        'run_gui_smoke_test()',
-        'run_version_smoke_test()',
-        'run_theme_smoke_matrix()',
-        'run_portapad_theme_version_checks()',
-        '--sheepy-pad-smoke-test',
-        'QT_QPA_PLATFORM=offscreen',
-        'remove_unwanted_qt_payload()',
-        'remove_unwanted_qt_payload "$FINAL_APPDIR/usr/lib/sheepy-pad"',
-        'Qt PDF libraries were bundled unexpectedly',
-        'Qt Print Support was bundled unexpectedly',
-        'Qt WebEngine was bundled unexpectedly',
-        'CACHE_DIR="${XDG_CACHE_HOME:-${HOME}/.cache}/sheepy-pad-appimage-tools"',
-        'releases/download/continuous/appimagetool-${ARCH}.AppImage',
-        'APPIMAGETOOL_PATH',
-        'APPIMAGETOOL_SHA256',
-        'APPIMAGETOOL_SHA256 must be 64 hexadecimal characters',
-        '--max-time 300',
-        'local part="${destination}.part"',
-        'MAX_TOOL_BYTES=$((200 * 1024 * 1024))',
-        '"7f454c46"',
-        'sha256sum --check --status',
-        'Fedora release:',
-        'Privilege policy: non-privileged; no sudo/dnf/su/pkexec',
-        'main.py SHA-256:',
-        'SOURCE_MANIFEST.sha256 SHA-256:',
-        'Suite component manifest SHA-256:',
-        'Project manifest SHA-256:',
-        'Runtime requirements SHA-256:',
-        'Builder SHA-256:',
-        'Source tree SHA-256:',
-        'appimagetool SHA-256:',
-        'Smoke tests: AppDir GUI PASS + Portapad-aligned version PASS (system/dark/light); final AppImage GUI PASS + Portapad-aligned version PASS (system/dark/light)',
-        'Source cleanliness: __pycache__/pyc/pyo removed before QA/build and at exit',
-        '"$PYINSTALLER_SPEC"',
-    ):
-        if fragment not in build_script:
-            fail(f"portable AppImage build fragment missing: {fragment}")
-    output_line = next((line for line in build_script.splitlines() if 'APPIMAGE="${DIST_DIR}/' in line), "")
-    if "Fedora" in output_line:
-        fail("AppImage filename is contaminated by host OS metadata")
-    for forbidden_command in ("sudo", "dnf", "pkexec", "su"):
-        for line in build_script.splitlines():
-            stripped = line.lstrip()
-            if stripped.startswith(forbidden_command + " "):
-                fail(f"AppImage builder contains forbidden privileged command: {forbidden_command}")
-
-    build_requirements = PROGRAM_ROOT / "packaging" / "pyinstaller" / "build-requirements.txt"
-    if not build_requirements.is_file():
-        fail("canonical PyInstaller build requirements are missing")
-    if (PROGRAM_ROOT / "packaging" / "fedora" / "requirements-build.txt").exists():
-        fail("legacy Fedora-local requirements-build.txt must not remain")
-
-    spec = (PROGRAM_ROOT / "packaging" / "pyinstaller" / "sheepy-pad.spec").read_text(encoding="utf-8")
-    for fragment in (
-        'collect_submodules("sheepy_pad")',
-        'source_root / "main.py"',
-        '"sheepy_pad/assets"',
-        '"sheepy_pad/docs"',
-        'name="sheepy-pad"',
-        '"PyQt6.QtPdf"',
-        '"PyQt6.QtPdfWidgets"',
-        '"PyQt6.QtPrintSupport"',
-        '"PyQt6.QtWebEngineCore"',
-        'forbidden_qt_payload_tokens',
-        'a.binaries = [entry for entry in a.binaries if not is_forbidden_qt_payload(entry)]',
-        'a.datas = [entry for entry in a.datas if not is_forbidden_qt_payload(entry)]',
-    ):
-        if fragment not in spec:
-            fail(f"PyInstaller fragment missing: {fragment}")
+    # Application source must remain independent of bundling scripts and chrome styles.
+    if (PROGRAM_ROOT / "packaging").exists() or (PROGRAM_ROOT / "assets" / "styles").exists():
+        fail("removed packaging or application chrome stylesheet assets reappeared")
+    if "--appimage-theme" in app_source or "appimage_theme_available" in app_source:
+        fail("obsolete application-chrome switches reappeared")
+    if "def _shortcut_catalog(" not in app_source or "QTableWidget" not in app_source:
+        fail("Nuxpad-style dynamic Keyboard Shortcuts inventory missing")
+    if 'self.view_menu.addMenu("App Drag-and-Drop")' not in app_source:
+        fail("App Drag-and-Drop label missing")
 
     portable = (PROGRAM_ROOT / "portable" / "run-sheepy-pad.sh").read_text(encoding="utf-8")
     for fragment in (
@@ -617,7 +540,6 @@ def main() -> int:
     for fragment in (
         'python3 "$PROGRAM_ROOT/tools/release_check.py"',
         'python3 -m unittest discover -s sheepy_pad/tests -v',
-        'bash -n "$script"',
     ):
         if fragment not in static_qa:
             fail(f"static QA wrapper fragment missing: {fragment}")
@@ -626,47 +548,23 @@ def main() -> int:
     for name in (
         "README.md",
         "RELEASE_NOTES.md",
+        "AUDIT_0.4.9.md",
         "QA.md",
         "BUILDING.md",
-        "APPIMAGE_THEMES.md",
         "SECURITY_AUDIT.md",
         "ASSET_NOTES.md",
     ):
         if not (docs / name).is_file():
             fail(f"documentation file missing: {name}")
 
-    manifest_path = PROGRAM_ROOT / "SOURCE_MANIFEST.sha256"
-    manifest_entries: dict[str, str] = {}
-    for raw_line in manifest_path.read_text(encoding="utf-8").splitlines():
-        if not raw_line.strip():
-            continue
-        try:
-            digest, relative = raw_line.split("  ./", 1)
-        except ValueError:
-            fail("invalid SOURCE_MANIFEST.sha256 line")
-        if len(digest) != 64 or not relative or relative.startswith("/") or ".." in Path(relative).parts:
-            fail("unsafe or invalid source-manifest entry")
-        manifest_entries[relative] = digest
+    # The shared factory accepts only source-root-relative POSIX keys (no `./`).
+    from source_manifest import verify
+    try:
+        verify(SOURCE_ROOT)
+    except (ValueError, OSError, UnicodeError) as exc:
+        fail(f"canonical source manifest failed verification: {exc}")
 
-    expected_files: set[str] = set()
-    for path in SOURCE_ROOT.rglob("*"):
-        if not path.is_file() or path == manifest_path:
-            continue
-        relative_path = path.relative_to(SOURCE_ROOT)
-        if any(part in IGNORED_GENERATED_DIRS for part in relative_path.parts):
-            continue
-        if path.suffix in {".pyc", ".pyo"}:
-            continue
-        expected_files.add(relative_path.as_posix())
-    if set(manifest_entries) != expected_files:
-        missing = sorted(expected_files - set(manifest_entries))
-        stale = sorted(set(manifest_entries) - expected_files)
-        fail(f"source manifest file set mismatch; missing={missing[:1]}, stale={stale[:1]}")
-    for relative, expected_digest in manifest_entries.items():
-        if sha256(SOURCE_ROOT / relative) != expected_digest:
-            fail(f"source manifest checksum mismatch: {relative}")
-
-    print("Sheepy Pad 0.4.2 release checks passed.")
+    print("Sheepy Pad 0.5.2 release checks passed.")
     return 0
 
 

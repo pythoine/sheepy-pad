@@ -2,9 +2,9 @@
 
 **Friendly. Fast. Focused.**
 
-Sheepy Pad 0.4.2 is a lightweight standalone PyQt6 editor and launcher for runnable Python and shell scripts.
+Sheepy Pad 0.5.2 is a lightweight standalone PyQt6 editor and launcher for runnable Python and shell scripts.
 
-Repository: https://github.com/brunonlinespace/sheepy-pad
+Repository: https://github.com/pythoine/sheepy-pad
 
 ## Supported files
 
@@ -14,7 +14,7 @@ Repository: https://github.com/brunonlinespace/sheepy-pad
 
 Sheepy Pad intentionally remains runnable-script-only; general `.txt`, `.toml`, `.ini` and `.env` files are out of scope.
 
-## 0.3.0-r4 highlights
+## Current interface and editing capabilities (established in the 0.3.0 line)
 
 - Carries the established Timblee/JSTS presentation forward and applies the later Timblee sidebar/split-layout refinements without changing Sheepy Pad's runnable-script scope.
 - **Start a Document** is the compact no-document form: **Document type**, **Use this type as my default**, **Create Document**, and **Open Existing File...**. The available types are Python (`.py`), Python Windowed (`.pyw`), Shell (`.sh`), Bash (`.bash`), Zsh (`.zsh`) and Fish (`.fish`).
@@ -27,8 +27,7 @@ Sheepy Pad intentionally remains runnable-script-only; general `.txt`, `.toml`, 
 - Favourites are persistent and shared between the **Favourites** catalogue and **Run → Library → My Favourites**.
 - User snippets can be added/removed and imported/exported as a bounded `.sheepysnippets` user collection with Merge/Replace handling.
 - **View → Library** is above Layout and offers exactly **Left Sidebar**, **Right Sidebar**, **Floating Only**. Floating Only is the default and leaves **Run → Library → Library...** available as the modeless floating Library. Sidebar mode uses a compact catalogue dropdown and small × close button; × only hides the current sidebar transiently and does not change the saved Left/Right placement. Ctrl+L restores it. Its custom-snippet and import/export management buttons are intentionally omitted. The floating Library remains tabbed and retains those management controls. The embedded sidebar is suppressed on **Start a Document** even when Left/Right is the saved preference, and returns automatically when a document becomes active.
-- Persistent **View → Dark Editor**, enabled by default, independently controls the editor canvas, gutter, selections, search highlighting and Python/shell/Fish syntax colours. AppImage **Dark Mode** controls application chrome only.
-- **View → File Drag and Drop → Opens on Active Window / Opens on New Window**.
+- **View → App Drag-and-Drop → Opens on Active Window / Opens on New Window**.
 - **Run → Make/Remove Executable** remains first in Run and uses `Ctrl+Shift+X`; the **Library** submenu now sits directly after **Environment Profiles...** and before the Stop/Force Stop separator.
 - The snippet catalogue is substantially enriched while preserving every prior built-in entry: **156 built-in snippets** across Python/Python Windowed, POSIX shell, Bash, Zsh and Fish, all filtered to the active type with Syntax/Lint guidance.
 - Favourite snippets display a leading **★** in both embedded and floating Library lists, synchronized with **My Favourites**.
@@ -36,16 +35,47 @@ Sheepy Pad intentionally remains runnable-script-only; general `.txt`, `.toml`, 
 - File shortcuts: **Open in External Editor Ctrl+Shift+E**, **Rename F2**, **Duplicate File Ctrl+Shift+D**, **Open Containing Folder Ctrl+Shift+O**. **Properties** and **Delete File** intentionally have no keyboard shortcut.
 - The permanent toolbar Document Type shortcut is removed; document type remains available from **File → Document Type**.
 - Edit harmonisation retains **Duplicate Line / Selection** (`Ctrl+D`) and **Delete Line** (`Ctrl+Shift+K`).
-- The hardened AppImage/PyInstaller policy and Qt PDF/PrintSupport/WebEngine exclusions are preserved.
+
+## Current reliability protections (0.4.5–0.5.2)
+
+- Custom snippets are capped at 64 and Environment Profiles at eight (including
+  Default). Historical over-limit configurations are protected against silent
+  reduction. Embedded and floating Library selections must remain visible in
+  the active filter to be actionable.
+- Snippet collection import validates external data before Merge or Replace;
+  colliding imported keys and favourites are remapped. Multiline selections
+  retain relative indentation when wrapped by a snippet.
+- Saving preferences reports write failures and concurrent conflicting edits.
+  Genuine conflicts offer recovery choices; a cancelled close does not stop a
+  supervised script.
+- Environment Profiles protect unsaved edits when changing profiles and retain
+  whitespace in variable values. These values are stored as plain text, **not**
+  in a secret manager.
+- Run with Arguments and Working Directory reject invalid or missing directories
+  rather than falling back to the process directory. Syntax / Lint Check uses
+  a separate Qt process with cancellation, a 15-second syntax timeout and a
+  30-second optional lint timeout, without blocking ordinary Run/Stop.
+- Editor search and snippet insertion now convert Python code-point offsets
+  to Qt UTF-16 cursor positions. The original Dark/Light syntax palettes and
+  highlighter rules are unchanged.
+
+The code paths above have source/static regression coverage. **Live PyQt6 GUI
+0.5.2's source-only validation**; see `docs/QA.md` and `docs/AUDIT_0.5.2.md`.
 
 ## Portable source layout
 
-The extracted source root intentionally contains only:
+The extracted source root contains exactly:
 
 ```text
+README.md
+LICENSE
 main.py
+suite-pythoine-component.json
 sheepy_pad/
 ```
+
+The root `README.md` is the locked public-facing document. This separate
+`sheepy_pad/docs/README.md` is the application's internal Help document.
 
 Launch from source with:
 
@@ -59,16 +89,12 @@ or:
 ./sheepy_pad/portable/run-sheepy-pad.sh
 ```
 
-Build the Fedora AppImage with:
 
 ```bash
-./sheepy_pad/packaging/fedora/build-appimage.sh
 ```
 
-Expected AppImage output:
 
 ```text
-sheepy_pad/dist/Sheepy-Pad-0.4.2-x86_64.AppImage
 ```
 
 Preferences on Linux:
@@ -80,3 +106,5 @@ Preferences on Linux:
 Environment profiles are stored in that JSON file as plain text. Do not put passwords, tokens or other secrets in them.
 
 Licensed under GPLv3-or-later.
+
+**Documentation routing:** F1 uses the public root `README.md`; this internal file is supplemental.

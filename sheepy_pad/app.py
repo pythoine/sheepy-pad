@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import bisect
+import copy
 import codecs
 import html
 import io
@@ -16,7 +17,6 @@ import os
 import re
 import secrets
 import signal
-import subprocess
 import stat
 import sys
 import tempfile
@@ -25,7 +25,7 @@ import tokenize
 from pathlib import Path
 from uuid import uuid4
 
-from PyQt6.QtCore import QProcess, QSize, QTimer, Qt
+from PyQt6.QtCore import QProcess, QProcessEnvironment, QSize, QTimer, Qt
 from PyQt6.QtGui import (
     QAction,
     QActionGroup,
@@ -35,13 +35,12 @@ from PyQt6.QtGui import (
     QIcon,
     QIntValidator,
     QKeySequence,
-    QPainter,
-    QPalette,
     QPixmap,
     QTextCursor,
 )
 from PyQt6.QtWidgets import (
     QApplication,
+    QAbstractItemView,
     QCheckBox,
     QDialog,
     QDialogButtonBox,
@@ -64,9 +63,10 @@ from PyQt6.QtWidgets import (
     QSplitter,
     QStackedWidget,
     QStyle,
-    QStyleFactory,
     QToolButton,
     QTabWidget,
+    QTableWidget,
+    QTableWidgetItem,
     QTextEdit,
     QVBoxLayout,
     QWidget,
@@ -74,6 +74,7 @@ from PyQt6.QtWidgets import (
 
 from sheepy_pad import APP_NAME, APP_VERSION
 from sheepy_pad.code_editor import CodeEditor
+from sheepy_pad.utf16_positions import Utf16Offsets, utf16_length
 from sheepy_pad.file_io import (
     FileSnapshot,
     FileStateChangedError,
@@ -92,20 +93,30 @@ from sheepy_pad.file_io import (
     toggle_executable_permission,
     validated_symlink_target,
 )
+from sheepy_pad.preferences_store import (
+    PreferencesConflictError,
+    PreferencesWriteError,
+    save_preferences,
+)
 from sheepy_pad.runtime_launcher import RuntimeLauncher
 from sheepy_pad.runtime_paths import RuntimePaths
 from sheepy_pad.script_library import (
     LIBRARY_CATEGORIES,
+    MAX_CUSTOM_SNIPPETS,
+    legacy_collection_issues,
     SUPPORTED_LIBRARY_SUFFIXES,
     LibraryEntry,
+    SnippetImportError,
     custom_entries_from_preferences,
     default_library_category,
     entry_map,
     matching_entries,
+    merge_snippet_collections,
     normalise_favourites,
     normalise_suffix,
     render_entry,
     serialise_custom_entries,
+    validate_snippet_collection,
 )
 from sheepy_pad.script_runtime import (
     SCRIPT_FILE_FILTER,
@@ -116,6 +127,7 @@ from sheepy_pad.script_runtime import (
     parse_argument_string,
     parse_environment_lines,
     source_language_for_path,
+    validated_working_directory,
 )
 
 MAX_FILE_SIZE = 25 * 1024 * 1024
@@ -123,9 +135,30 @@ MAX_SEARCH_MATCHES = 10_000
 MAX_SEARCH_QUERY_CHARACTERS = 4096
 MAX_DOCUMENT_CHARACTERS = 25_000_000
 MAX_CONFIG_SIZE = 1024 * 1024
-GITHUB_URL = "https://github.com/brunonlinespace/sheepy-pad"
+GITHUB_URL = "https://github.com/pythoine/sheepy-pad"
 ISSUES_URL = f"{GITHUB_URL}/issues"
+_SHORTCUT_TOKEN_RE = re.compile(r"[a-z0-9]+|[^\w\s+]", re.IGNORECASE)
+_SHORTCUT_TOKEN_ALIASES = {"control": "ctrl", "ctrl": "ctrl", "ctl": "ctrl"}
+
+
+def shortcut_tokens(value: str) -> tuple[str, ...]:
+    """Match shortcut tokens regardless of modifier order (Nuxpad 2.4.0)."""
+    return tuple(
+        _SHORTCUT_TOKEN_ALIASES.get(token, token)
+        for token in _SHORTCUT_TOKEN_RE.findall(value.casefold())
+    )
+
+
+def shortcut_query_matches(query: str, shortcut_tokens_value: tuple[str, ...]) -> bool:
+    """Support aliases, optional plus signs and reordered shortcut modifiers."""
+    query_tokens = shortcut_tokens(query)
+    return bool(query_tokens) and all(
+        token in shortcut_tokens_value for token in query_tokens
+    )
+
+
 OPEN_WINDOWS: set["SheepyPadWindow"] = set()
+_ABSENT_PREFERENCE = object()
 
 DOCUMENT_TYPES: tuple[tuple[str, str], ...] = (
     ("Python", ".py"),
@@ -228,6 +261,22 @@ class ReplaceDialog(QDialog):
         self.window.set_search_query(self.find_input.text())
         self.window.set_search_case_sensitive(self.match_case.isChecked())
         self.window.replace_all(self.replace_input.text())
+
+
+class ProtectedProfileDialog(QDialog):
+    """Run a single dirty-editor guard for Close, Escape and window-frame X."""
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.may_close = None
+
+    def accept(self) -> None:
+        if self.may_close is None or self.may_close():
+            super().accept()
+
+    def reject(self) -> None:
+        if self.may_close is None or self.may_close():
+            super().reject()
 
 
 class ScriptLibraryPanel(QWidget):
@@ -449,23 +498,28 @@ class ScriptLibraryPanel(QWidget):
         self._refresh_detail()
 
     def selected_entry(self) -> LibraryEntry | None:
-        entries = entry_map(tuple(self.window.custom_library_entries))
+        """Only the selected, presently visible item can be acted upon."""
         current = self._current_list_widget()
-        if current is not None:
-            item = current.currentItem()
-            if item is not None:
-                key = item.data(Qt.ItemDataRole.UserRole)
-                if isinstance(key, str):
-                    return entries.get(key)
-        if self._selected_key:
-            entry = entries.get(self._selected_key)
-            if entry is not None and self.selected_suffix() in entry.suffixes:
-                return entry
-        return None
+        if current is None or current.currentItem() is None:
+            return None
+        item = current.currentItem()
+        key = item.data(Qt.ItemDataRole.UserRole)
+        if not isinstance(key, str):
+            return None
+        visible = {entry.key for entry in matching_entries(
+            self.selected_suffix(), category=self._current_category(),
+            query=self.search_input.text(),
+            favourites=tuple(self.window.library_favourites),
+            custom_entries=tuple(self.window.custom_library_entries),
+        )}
+        if key not in visible:
+            return None
+        return entry_map(tuple(self.window.custom_library_entries)).get(key)
 
     def _refresh_detail(self) -> None:
         entry = self.selected_entry()
         if entry is None:
+            self._selected_key = None
             self.description.setText("No snippet selected.")
             self.lint_hint.clear()
             self.action_button.setEnabled(False)
@@ -530,6 +584,197 @@ class ScriptLibraryDialog(QDialog):
         self.panel.refresh()
 
 
+class SyntaxLintDialog(QDialog):
+    """A non-modal, cancellable two-stage check independent of script execution."""
+
+    MAX_DISPLAY_CHARACTERS = 20_000
+    SYNTAX_TIMEOUT_MS = 15_000
+    LINT_TIMEOUT_MS = 30_000
+
+    def __init__(
+        self,
+        window: "SheepyPadWindow",
+        *,
+        syntax_command: list[str],
+        lint_command: list[str] | None,
+        lint_name: str,
+        working_directory: Path,
+        environment: dict[str, str],
+        interpreter_description: str,
+    ) -> None:
+        super().__init__(window)
+        self.setWindowTitle(app_dialog_title("Syntax / Lint Check"))
+        self.setWindowIcon(window.windowIcon())
+        self.setModal(False)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        self.resize(610, 350)
+        self._syntax_command = syntax_command
+        self._lint_command = lint_command
+        self._lint_name = lint_name
+        self._interpreter_description = interpreter_description
+        self._phase = "syntax"
+        self._stop_reason: str | None = None
+        self._finished = False
+        self._closing = False
+        self._output = ""
+        self._output_truncated = False
+
+        layout = QVBoxLayout(self)
+        self.status_label = QLabel("Preparing syntax check…", self)
+        self.status_label.setWordWrap(True)
+        layout.addWidget(self.status_label)
+        self.output_display = QTextEdit(self)
+        self.output_display.setReadOnly(True)
+        layout.addWidget(self.output_display, 1)
+        self.cancel_button = QPushButton("Cancel", self)
+        self.cancel_button.clicked.connect(self._cancel_or_close)
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        buttons.addWidget(self.cancel_button)
+        layout.addLayout(buttons)
+
+        # A separate QProcess must not change the normal Run/Stop process.
+        self._process = QProcess(self)
+        self._process.setWorkingDirectory(str(working_directory))
+        self._process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        process_env = QProcessEnvironment()
+        for key, value in environment.items():
+            process_env.insert(key, value)
+        self._process.setProcessEnvironment(process_env)
+        self._process.readyReadStandardOutput.connect(self._read_output)
+        self._process.finished.connect(self._process_finished)
+        self._process.errorOccurred.connect(self._process_error)
+
+        self._timeout = QTimer(self)
+        self._timeout.setSingleShot(True)
+        self._timeout.timeout.connect(self._timed_out)
+
+    def begin(self) -> None:
+        """Start only after the modeless dialog is visible."""
+        self._start_phase("syntax")
+
+    def _append_output(self, text: str) -> None:
+        remaining = self.MAX_DISPLAY_CHARACTERS - len(self._output)
+        if remaining > 0:
+            self._output += text[:remaining]
+        if len(text) > max(0, remaining):
+            self._output_truncated = True
+        shown = self._output
+        if self._output_truncated:
+            shown += "\n[Output truncated at 20,000 characters.]"
+        self.output_display.setPlainText(shown)
+
+    def _read_output(self) -> None:
+        # Drain every notification, including after the display cap, so the
+        # process buffer is not retained in application-managed strings.
+        chunk = bytes(self._process.readAllStandardOutput())
+        if chunk:
+            self._append_output(chunk.decode("utf-8", errors="replace"))
+
+    def _start_phase(self, phase: str) -> None:
+        if self._closing or self._finished:
+            return
+        self._phase = phase
+        self._stop_reason = None
+        self._append_output(("\n" if self._output else "") +
+                            ("Syntax check:\n" if phase == "syntax" else f"{self._lint_name} lint check:\n"))
+        command = self._syntax_command if phase == "syntax" else self._lint_command
+        if command is None:
+            self._complete("No compatible optional linter was found; syntax passed.")
+            return
+        timeout_ms = (self.SYNTAX_TIMEOUT_MS if phase == "syntax"
+                      else self.LINT_TIMEOUT_MS)
+        self.status_label.setText(
+            ("Checking syntax…" if phase == "syntax" else
+             f"Syntax OK. Checking with {self._lint_name}…")
+        )
+        self._timeout.start(timeout_ms)
+        self._process.start(command[0], command[1:])
+
+    def _process_error(self, error: QProcess.ProcessError) -> None:
+        if self._closing or self._finished or self._stop_reason:
+            return
+        if error == QProcess.ProcessError.FailedToStart:
+            self._timeout.stop()
+            reason = self._process.errorString()
+            if self._phase == "syntax":
+                self._complete(f"Syntax check could not start: {reason}")
+            else:
+                self._complete(f"Syntax OK; {self._lint_name} could not start: {reason}")
+
+    def _process_finished(self, exit_code: int, status: QProcess.ExitStatus) -> None:
+        self._timeout.stop()
+        self._read_output()
+        if self._closing or self._finished:
+            return
+        if self._stop_reason == "cancelled":
+            self._complete("Syntax / Lint Check cancelled.")
+            return
+        if self._stop_reason == "timeout":
+            if self._phase == "syntax":
+                self._complete("Syntax check timed out after 15 seconds. Lint was not run.")
+            else:
+                self._complete(f"Syntax OK; {self._lint_name} timed out after 30 seconds.")
+            return
+        if status != QProcess.ExitStatus.NormalExit:
+            label = "Syntax check" if self._phase == "syntax" else self._lint_name
+            self._complete(f"{label} crashed or was terminated unexpectedly.")
+            return
+        if self._phase == "syntax":
+            if exit_code != 0:
+                self._complete("Syntax errors reported by the interpreter.")
+            elif self._lint_command is None:
+                self._complete(f"Syntax OK using {self._interpreter_description}. "
+                               "No compatible optional linter was found.")
+            else:
+                self._start_phase("lint")
+        elif exit_code == 0:
+            self._complete(f"Syntax OK. {self._lint_name}: no issues reported.")
+        else:
+            self._complete(f"Syntax OK. {self._lint_name} reported issues (exit {exit_code}).")
+
+    def _complete(self, summary: str) -> None:
+        if self._finished or self._closing:
+            return
+        self._finished = True
+        self._timeout.stop()
+        self.status_label.setText(summary)
+        self.cancel_button.setText("Close")
+        self._append_output("\n" + summary)
+
+    def _cancel_or_close(self) -> None:
+        if self._finished:
+            self.close()
+            return
+        self._stop_reason = "cancelled"
+        self._timeout.stop()
+        self.cancel_button.setEnabled(False)
+        self.status_label.setText("Cancelling check…")
+        if self._process.state() != QProcess.ProcessState.NotRunning:
+            self._process.kill()
+        else:
+            self._complete("Syntax / Lint Check cancelled.")
+
+    def _timed_out(self) -> None:
+        if self._finished or self._closing:
+            return
+        self._stop_reason = "timeout"
+        self.status_label.setText("Stopping check after timeout…")
+        if self._process.state() != QProcess.ProcessState.NotRunning:
+            self._process.kill()
+        else:
+            self._process_finished(-1, QProcess.ExitStatus.CrashExit)
+
+    def closeEvent(self, event) -> None:  # noqa: N802
+        # Closing the dialog (or its parent window) must not orphan a checker.
+        self._closing = True
+        self._timeout.stop()
+        if self._process.state() != QProcess.ProcessState.NotRunning:
+            self._process.kill()
+            self._process.waitForFinished(1000)
+        event.accept()
+
+
 class SheepyPadWindow(QMainWindow):
     """One independent Sheepy Pad document window."""
 
@@ -575,6 +820,7 @@ class SheepyPadWindow(QMainWindow):
         self.process.finished.connect(self._process_finished)
         self.process.errorOccurred.connect(self._process_error)
         self.terminal_session: dict[str, object] | None = None
+        self._syntax_lint_dialog: SyntaxLintDialog | None = None
 
         self.runtime_paths = RuntimePaths.detect(
             Path(__file__).resolve().parents[1] / "main.py"
@@ -585,25 +831,8 @@ class SheepyPadWindow(QMainWindow):
         self.runtime_launcher.launch_error.connect(self._show_launch_error)
         self.runtime_launcher.status_message.connect(self.show_status)
 
-        self.appimage_theme_files = self.runtime_paths.appimage_theme_paths
-        self.appimage_theme_available = bool(self.appimage_theme_files)
-        requested_theme = os.environ.get(
-            "SHEEPY_PAD_APPIMAGE_THEME",
-            "",
-        ).strip().lower()
-        self.appimage_theme_override = (
-            requested_theme
-            if requested_theme in ("dark", "light", "system")
-            else None
-        )
-
         self.config_file = self.runtime_paths.config_path
         self._load_preferences()
-        if self.appimage_theme_available:
-            self.apply_appimage_theme(
-                self.effective_appimage_theme(),
-                update_actions=False,
-            )
 
         self.resize(940, 650)
         self.setMinimumSize(680, 440)
@@ -619,7 +848,14 @@ class SheepyPadWindow(QMainWindow):
     # Preferences
     # ------------------------------------------------------------------
 
-    def _load_preferences(self) -> None:
+    def _load_preferences(self, *, loaded_override: dict[str, object] | None = None) -> None:
+        self._preferences_baseline: dict[str, object] = {}
+        self._preferences_disk_baseline: dict[str, object] = {}
+        self._preferences_file_existed = path_lexists(self.config_file)
+        self._last_preferences_error: OSError | None = None
+        self._legacy_issues: dict[str, str] = {}
+        self._legacy_backup_ready = False
+        self._legacy_backup_source = self.config_file
         self.word_wrap = False
         self.show_line_numbers = True
         self.show_status_bar = True
@@ -641,7 +877,6 @@ class SheepyPadWindow(QMainWindow):
         self.font_weight = int(QFont.Weight.Normal)
         self.font_italic = False
         self.tab_width_spaces = 4
-        self.appimage_theme = "dark"
         self.interpreter_overrides: dict[str, str] = {}
         self.environment_profiles: dict[str, dict[str, str]] = {"Default": {}}
         self.active_environment_profile = "Default"
@@ -652,33 +887,40 @@ class SheepyPadWindow(QMainWindow):
 
         config_source = self.config_file
         imported_legacy_preferences = False
-        if not path_lexists(config_source):
+        if loaded_override is None and not path_lexists(config_source):
             for legacy_config in self.runtime_paths.legacy_config_paths:
                 if path_lexists(legacy_config):
                     config_source = legacy_config
                     imported_legacy_preferences = True
                     break
 
-        try:
-            raw_config, _snapshot = read_regular_file(
-                config_source,
-                MAX_CONFIG_SIZE,
-                follow_symlinks=False,
-            )
-            loaded = json.loads(raw_config.decode("utf-8"))
-        except (
-            FileNotFoundError,
-            FileTooLargeError,
-            UnsupportedFileError,
-            UnicodeDecodeError,
-            OSError,
-            ValueError,
-            TypeError,
-            json.JSONDecodeError,
-        ):
-            return
+        if loaded_override is None:
+            try:
+                raw_config, _snapshot = read_regular_file(
+                    config_source,
+                    MAX_CONFIG_SIZE,
+                    follow_symlinks=False,
+                )
+                loaded = json.loads(raw_config.decode("utf-8"))
+            except (
+                FileNotFoundError,
+                FileTooLargeError,
+                UnsupportedFileError,
+                UnicodeDecodeError,
+                OSError,
+                ValueError,
+                TypeError,
+                json.JSONDecodeError,
+            ):
+                return
+        else:
+            loaded = loaded_override
         if not isinstance(loaded, dict):
             return
+        self._legacy_backup_source = config_source
+        self._legacy_issues = legacy_collection_issues(loaded)
+        if not imported_legacy_preferences:
+            self._preferences_disk_baseline = copy.deepcopy(loaded)
 
         def bounded_int(
             key: str,
@@ -758,23 +1000,21 @@ class SheepyPadWindow(QMainWindow):
         self.last_run_in_terminal = boolean_value("last_run_in_terminal", False)
         self.dark_editor = boolean_value("dark_editor", True)
 
-        saved_appimage_theme = str(loaded.get("appimage_theme", "")).lower()
-        if saved_appimage_theme in ("dark", "light"):
-            self.appimage_theme = saved_appimage_theme
-        else:
-            # Import the short-lived boolean preference used by r1-r16.
-            self.appimage_theme = (
-                "dark"
-                if boolean_value("appimage_dark_mode", True)
-                else "light"
-            )
+        # Baseline tracks this window's own normalised values. Independent
+        # changes by another window must never become our unsaved edits.
+        self._preferences_baseline = copy.deepcopy(self._preferences_payload())
 
         # Preserve the former file as a backup while importing its settings
         # once into the new Sheepy Pad configuration location.
         if imported_legacy_preferences:
-            self._save_preferences()
+            self._preferences_baseline = {}  # Copy the entire legacy state once.
+            self._preferences_disk_baseline = {}
+            # An older oversized collection must not be truncated at startup;
+            # defer migration until the user exports the raw legacy settings.
+            if not self._legacy_issues:
+                self._save_preferences()
 
-    def _save_preferences(self) -> None:
+    def _preferences_payload(self) -> dict[str, object]:
         data = {
             "word_wrap": self.word_wrap,
             "show_line_numbers": self.show_line_numbers,
@@ -800,45 +1040,182 @@ class SheepyPadWindow(QMainWindow):
             "custom_working_directory": self.custom_working_directory,
             "last_run_arguments": self.last_run_arguments,
             "last_run_in_terminal": self.last_run_in_terminal,
-            # Preserve the AppImage choice even when source/portable mode saves
-            # other preferences; those modes still do not apply or expose it.
-            "appimage_theme": self.appimage_theme,
         }
-        temporary: Path | None = None
-        descriptor: int | None = None
+        return data
+
+    def _export_legacy_preferences_backup(self) -> bool:
+        """Export validated raw settings to a NEW private file before reduction."""
+        answer = QMessageBox.question(
+            self, app_dialog_title("Protect Existing Settings"),
+            "Older settings contain entries beyond the current limits or with "
+            "unsupported script types. Editing that collection could discard "
+            "entries not shown in the application.\n\n"
+            "Export the complete original settings first? The backup may "
+            "contain plain-text environment variables or secrets.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return False
+        selected, _ = QFileDialog.getSaveFileName(
+            self, app_dialog_title("Export Original Settings"),
+            str(Path.home() / "sheepy-pad-original-settings-backup.json"),
+            "JSON Files (*.json)",
+        )
+        if not selected:
+            return False
+        path = absolute_user_path(selected)
+        if path_lexists(path):
+            QMessageBox.warning(self, app_dialog_title("Export Original Settings"),
+                                "Choose a new filename. Existing files will not be overwritten.")
+            return False
         try:
-            ensure_private_directory(self.config_file.parent)
-            descriptor, raw_path = tempfile.mkstemp(
-                prefix=".sheepy-pad-",
-                suffix=".json.tmp",
-                dir=self.config_file.parent,
-                text=True,
+            from sheepy_pad.preferences_store import read_preferences
+            original = read_preferences(self._legacy_backup_source)
+            payload = (json.dumps(original, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+            descriptor = os.open(path, flags, 0o600)
+            try:
+                with os.fdopen(descriptor, "wb") as handle:
+                    handle.write(payload)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+            except BaseException:
+                path.unlink(missing_ok=True)
+                raise
+            fsync_directory(path.parent)
+        except (OSError, PreferencesWriteError) as error:
+            QMessageBox.warning(self, app_dialog_title("Export Original Settings"),
+                                f"Could not export the original settings: {error}")
+            return False
+        self._legacy_backup_ready = True
+        self.show_status(f"Original settings backed up to {path.name}.")
+        return True
+
+    def _save_preferences(self, *, report_error: bool = True) -> bool:
+        data = self._preferences_payload()
+        changed_keys = {
+            key for key, value in data.items()
+            if value != self._preferences_baseline.get(key, _ABSENT_PREFERENCE)
+        }
+        threatened = changed_keys.intersection(self._legacy_issues)
+        if ("custom_library_snippets" in self._legacy_issues
+                and "library_favourites" in changed_keys):
+            threatened.add("custom_library_snippets")
+        if threatened and not self._legacy_backup_ready:
+            if not self._export_legacy_preferences_backup():
+                self._last_preferences_error = PreferencesWriteError(
+                    "Legacy collection was protected; an original-settings backup is required."
+                )
+                return False
+        try:
+            save_preferences(
+                self.config_file, self._preferences_baseline, data,
+                disk_baseline=self._preferences_disk_baseline,
+                expected_exists=self._preferences_file_existed,
             )
-            temporary = Path(raw_path)
-            if hasattr(os, "fchmod"):
-                os.fchmod(descriptor, 0o600)
-            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-                descriptor = None
-                json.dump(data, handle, indent=2)
-                handle.write("\n")
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(temporary, self.config_file)
-            temporary = None
-            fsync_directory(self.config_file.parent)
-        except OSError:
-            pass
-        finally:
-            if descriptor is not None:
-                try:
-                    os.close(descriptor)
-                except OSError:
-                    pass
-            if temporary is not None:
-                try:
-                    temporary.unlink()
-                except OSError:
-                    pass
+        except (PreferencesWriteError, PreferencesConflictError, OSError) as error:
+            self._last_preferences_error = error
+            if report_error:
+                QMessageBox.warning(
+                    self,
+                    app_dialog_title("Preferences Not Saved"),
+                    f"Changes remain in this window but were not saved.\n\n{error}",
+                )
+            if hasattr(self, "app_status_bar"):
+                self.show_status("Preferences not saved.")
+            return False
+        self._last_preferences_error = None
+        changed_keys = {
+            key for key, value in data.items()
+            if value != self._preferences_baseline.get(key, _ABSENT_PREFERENCE)
+        }
+        # Only update the disk snapshot for the keys this window actually
+        # committed. Unrelated remote edits must not silently become the
+        # baseline against which a later local edit is compared.
+        for key in changed_keys:
+            self._preferences_disk_baseline[key] = copy.deepcopy(data[key])
+        if changed_keys:
+            self._preferences_file_existed = True
+        self._preferences_baseline = copy.deepcopy(data)
+        for key in changed_keys:
+            self._legacy_issues.pop(key, None)
+        return True
+
+    def _resolve_preferences_conflict_on_close(self) -> str:
+        """Return 'reload', 'discard' or 'cancel'; never overwrite a peer."""
+        dialog = QMessageBox(self)
+        dialog.setWindowTitle(app_dialog_title("Preferences Conflict"))
+        dialog.setIcon(QMessageBox.Icon.Warning)
+        dialog.setText("Another Sheepy Pad window changed the same preference.")
+        dialog.setInformativeText(
+            "Your settings have not been saved. Reload saved preferences, "
+            "continue editing, or explicitly discard local preference edits "
+            "and close this window. Your script document is handled separately."
+        )
+        reload_button = dialog.addButton(
+            "Reload Settings", QMessageBox.ButtonRole.ActionRole
+        )
+        discard_button = dialog.addButton(
+            "Discard Settings and Close", QMessageBox.ButtonRole.DestructiveRole
+        )
+        keep_button = dialog.addButton(
+            "Keep Editing", QMessageBox.ButtonRole.RejectRole
+        )
+        dialog.setDefaultButton(keep_button)
+        dialog.setEscapeButton(keep_button)
+        dialog.exec()
+        selected = dialog.clickedButton()
+        if selected is reload_button:
+            confirm = QMessageBox.question(
+                self, app_dialog_title("Reload Settings"),
+                "Discard this window's unsaved preference edits and reload "
+                "the saved preferences? The script document will be kept.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            return "reload" if confirm == QMessageBox.StandardButton.Yes else "cancel"
+        if selected is discard_button:
+            return "discard"
+        return "cancel"
+
+    def _resolve_unsaved_preferences_on_close(self, error: OSError | None) -> bool:
+        """Allow explicit discard after a damaged/unwritable settings file."""
+        dialog = QMessageBox(self)
+        dialog.setWindowTitle(app_dialog_title("Preferences Not Saved"))
+        dialog.setIcon(QMessageBox.Icon.Warning)
+        dialog.setText("Preferences could not be saved safely.")
+        dialog.setInformativeText(
+            f"{error}\n\nThe stored file has not been replaced. "
+            "Keep editing or explicitly discard this window's pending "
+            "preference edits and close. Your script document is handled separately."
+        )
+        discard = dialog.addButton(
+            "Discard Settings and Close", QMessageBox.ButtonRole.DestructiveRole
+        )
+        keep = dialog.addButton("Keep Editing", QMessageBox.ButtonRole.RejectRole)
+        dialog.setDefaultButton(keep)
+        dialog.setEscapeButton(keep)
+        dialog.exec()
+        return dialog.clickedButton() is discard
+
+    def _reload_saved_preferences(self) -> bool:
+        """Reload only validated preferences, not the current script document."""
+        try:
+            from sheepy_pad.preferences_store import read_preferences
+            loaded = read_preferences(self.config_file)
+        except PreferencesWriteError as error:
+            QMessageBox.warning(
+                self, app_dialog_title("Reload Settings"), str(error)
+            )
+            return False
+        # Use the already-validated snapshot. Never reset live settings and
+        # then read a second, possibly damaged or concurrently changed file.
+        self._load_preferences(loaded_override=loaded)
+        self._apply_preferences()
+        self._refresh_library_surfaces()
+        return True
 
     # ------------------------------------------------------------------
     # UI
@@ -1188,6 +1565,7 @@ class SheepyPadWindow(QMainWindow):
         entries = entry_map(tuple(self.custom_library_entries))
         if key not in entries:
             return
+        previous_favourites = list(self.library_favourites)
         if key in self.library_favourites:
             self.library_favourites.remove(key)
         else:
@@ -1195,11 +1573,27 @@ class SheepyPadWindow(QMainWindow):
         self.library_favourites = normalise_favourites(
             self.library_favourites, self.custom_library_entries
         )
-        self._save_preferences()
+        if not self._save_preferences():
+            self.library_favourites = previous_favourites
         self._refresh_library_surfaces()
 
     def add_custom_snippet(self, suffix: str | None = None) -> None:
-        selected_suffix = normalise_suffix(suffix or self.document_suffix)
+        if len(self.custom_library_entries) >= MAX_CUSTOM_SNIPPETS:
+            QMessageBox.warning(
+                self,
+                app_dialog_title("Custom Snippet Limit"),
+                f"The Library can hold at most {MAX_CUSTOM_SNIPPETS} custom snippets. "
+                "Remove one before adding another.",
+            )
+            return
+        candidate_suffix = suffix if suffix is not None else self.document_suffix
+        if not isinstance(candidate_suffix, str) or candidate_suffix.casefold() not in SUPPORTED_LIBRARY_SUFFIXES:
+            QMessageBox.warning(
+                self, app_dialog_title("Add Custom Snippet"),
+                "The selected script type is unsupported. Nothing was added.",
+            )
+            return
+        selected_suffix = candidate_suffix.casefold()
         label, accepted = QInputDialog.getText(
             self,
             app_dialog_title("Add Custom Snippet"),
@@ -1240,10 +1634,14 @@ class SheepyPadWindow(QMainWindow):
                 "body": body,
             }
         )
+        previous_entries = self.custom_library_entries
         self.custom_library_entries = list(custom_entries_from_preferences(raw))
-        self._save_preferences()
+        saved = self._save_preferences()
+        if not saved:
+            self.custom_library_entries = previous_entries
         self._refresh_library_surfaces()
-        self.show_status(f"Added custom snippet: {label}")
+        if saved:
+            self.show_status(f"Added custom snippet: {label}")
 
     def remove_custom_snippet(self, key: str) -> None:
         target = next(
@@ -1260,13 +1658,17 @@ class SheepyPadWindow(QMainWindow):
         )
         if answer != QMessageBox.StandardButton.Yes:
             return
+        previous_entries = self.custom_library_entries
+        previous_favourites = self.library_favourites
         self.custom_library_entries = [
             entry for entry in self.custom_library_entries if entry.key != key
         ]
         self.library_favourites = normalise_favourites(
             self.library_favourites, self.custom_library_entries
         )
-        self._save_preferences()
+        if not self._save_preferences():
+            self.custom_library_entries = previous_entries
+            self.library_favourites = previous_favourites
         self._refresh_library_surfaces()
 
     def _snippet_collection_data(self) -> dict[str, object]:
@@ -1290,17 +1692,11 @@ class SheepyPadWindow(QMainWindow):
         try:
             raw, _snapshot = read_regular_file(path, 1024 * 1024, follow_symlinks=True)
             data = json.loads(raw.decode("utf-8"))
-        except (OSError, FileTooLargeError, UnicodeDecodeError, json.JSONDecodeError) as error:
+            incoming, incoming_favourites = validate_snippet_collection(data)
+        except (OSError, FileTooLargeError, UnsupportedFileError,
+                UnicodeDecodeError, ValueError, SnippetImportError) as error:
             QMessageBox.warning(self, app_dialog_title("Import Snippets"), str(error))
             return
-        if not isinstance(data, dict) or data.get("format") != "sheepy-pad-snippets" or data.get("version") != 1:
-            QMessageBox.warning(
-                self,
-                app_dialog_title("Import Snippets"),
-                "This is not a supported Sheepy Pad snippet collection.",
-            )
-            return
-        incoming = list(custom_entries_from_preferences(data.get("custom_snippets")))
         if self.custom_library_entries or self.library_favourites:
             box = QMessageBox(self)
             box.setWindowTitle(app_dialog_title("Import Snippets"))
@@ -1311,43 +1707,64 @@ class SheepyPadWindow(QMainWindow):
             box.setDefaultButton(cancel_button)
             box.exec()
             clicked = box.clickedButton()
-            if clicked is cancel_button:
+            if clicked is None or clicked is cancel_button:
                 return
             replace = clicked is replace_button
         else:
             replace = True
         if replace:
             combined = incoming
+            favourites = incoming_favourites
+            if not incoming and (self.custom_library_entries or self.library_favourites):
+                confirmation = QMessageBox.question(
+                    self, app_dialog_title("Empty Snippet Collection"),
+                    "This valid empty collection will remove all custom snippets "
+                    "and favourites. Replace your current collection?",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No,
+                )
+                if confirmation != QMessageBox.StandardButton.Yes:
+                    return
         else:
-            existing = {entry.key: entry for entry in self.custom_library_entries}
-            for entry in incoming:
-                if entry.key in existing:
-                    entry = LibraryEntry(
-                        f"custom-{uuid4().hex}", entry.label, entry.category,
-                        entry.suffixes, entry.description, entry.lint_hint,
-                        entry.body, True,
-                    )
-                existing[entry.key] = entry
-            combined = list(existing.values())
-        self.custom_library_entries = list(
-            custom_entries_from_preferences(serialise_custom_entries(combined))
-        )
-        incoming_favourites = data.get("favourites")
-        if replace:
-            favourite_seed = incoming_favourites
-        else:
-            favourite_seed = [
-                *self.library_favourites,
-                *(incoming_favourites if isinstance(incoming_favourites, list) else []),
-            ]
+            try:
+                combined, favourites = merge_snippet_collections(
+                    list(self.custom_library_entries), list(self.library_favourites),
+                    incoming, incoming_favourites,
+                )
+            except SnippetImportError as error:
+                QMessageBox.warning(self, app_dialog_title("Import Snippets"), str(error))
+                return
+        if len(combined) > MAX_CUSTOM_SNIPPETS:
+            QMessageBox.warning(
+                self, app_dialog_title("Import Snippets"),
+                f"Import would exceed the {MAX_CUSTOM_SNIPPETS} custom-snippet limit. "
+                "Nothing was imported. Remove snippets or use Replace.",
+            )
+            return
+        previous_entries = self.custom_library_entries
+        previous_favourites = self.library_favourites
+        self.custom_library_entries = list(combined)
         self.library_favourites = normalise_favourites(
-            favourite_seed, self.custom_library_entries
+            favourites, self.custom_library_entries
         )
-        self._save_preferences()
+        if not self._save_preferences():
+            self.custom_library_entries = previous_entries
+            self.library_favourites = previous_favourites
+            self._refresh_library_surfaces()
+            return
         self._refresh_library_surfaces()
         self.show_status("Imported Sheepy Pad snippets.")
 
     def export_snippets(self) -> None:
+        if ("custom_library_snippets" in self._legacy_issues
+                and not self._legacy_backup_ready):
+            if not self._export_legacy_preferences_backup():
+                return
+            QMessageBox.information(
+                self, app_dialog_title("Legacy Snippet Collection"),
+                "The original settings backup contains every historical entry. "
+                "A normal snippet export contains only entries supported by this version.",
+            )
         selected, _filter = QFileDialog.getSaveFileName(
             self,
             app_dialog_title("Export Snippets"),
@@ -1435,7 +1852,11 @@ class SheepyPadWindow(QMainWindow):
         cursor = self.editor.textCursor()
         selected = cursor.selectedText().replace("\u2029", "\n")
         text, cursor_offset = render_entry(entry, selected)
-        resulting_size = max(0, self.editor.document().characterCount() - 1) - len(selected) + len(text)
+        resulting_size = (
+            max(0, self.editor.document().characterCount() - 1)
+            - (cursor.selectionEnd() - cursor.selectionStart())
+            + utf16_length(text)
+        )
         if resulting_size > MAX_DOCUMENT_CHARACTERS:
             QMessageBox.warning(
                 self,
@@ -1445,7 +1866,8 @@ class SheepyPadWindow(QMainWindow):
             return
         start = cursor.selectionStart()
         cursor.insertText(text)
-        cursor.setPosition(start + cursor_offset)
+        # render_entry() reports a Python string offset; Qt uses UTF-16.
+        cursor.setPosition(start + Utf16Offsets(text).to_qt(cursor_offset))
         self.editor.setTextCursor(cursor)
         self.editor.setFocus()
 
@@ -1537,30 +1959,6 @@ class SheepyPadWindow(QMainWindow):
     ) -> None:
         target.setIcon(self._search_icon(theme_name, fallback))
 
-    @staticmethod
-    def _tint_icon(icon: QIcon, colour: QColor) -> QIcon:
-        """Return a monochrome copy suitable for the selected AppImage chrome."""
-        if icon.isNull():
-            return icon
-
-        tinted_icon = QIcon()
-        for logical_size in (16, 20, 24, 32):
-            pixmap = icon.pixmap(logical_size, logical_size)
-            if pixmap.isNull():
-                continue
-            tinted = QPixmap(pixmap.size())
-            tinted.fill(Qt.GlobalColor.transparent)
-            painter = QPainter(tinted)
-            painter.drawPixmap(0, 0, pixmap)
-            painter.setCompositionMode(
-                QPainter.CompositionMode.CompositionMode_SourceIn
-            )
-            painter.fillRect(tinted.rect(), colour)
-            painter.end()
-            tinted.setDevicePixelRatio(pixmap.devicePixelRatio())
-            tinted_icon.addPixmap(tinted)
-        return tinted_icon if not tinted_icon.isNull() else icon
-
     def _search_icon(
         self,
         theme_name: str,
@@ -1569,12 +1967,6 @@ class SheepyPadWindow(QMainWindow):
         icon = QIcon.fromTheme(theme_name)
         if icon.isNull():
             icon = self.style().standardIcon(fallback)
-        if self.appimage_theme_available:
-            theme = self.effective_appimage_theme()
-            if theme == "dark":
-                return self._tint_icon(icon, QColor("#eff0f1"))
-            if theme == "light":
-                return self._tint_icon(icon, QColor("#232629"))
         return icon
 
     def _refresh_search_icons(self) -> None:
@@ -1856,7 +2248,7 @@ class SheepyPadWindow(QMainWindow):
             layout_menu.addAction(action)
             self.layout_actions[mode] = action
 
-        behaviour_menu = self.view_menu.addMenu("File Drag and Drop")
+        behaviour_menu = self.view_menu.addMenu("App Drag-and-Drop")
         behaviour_group = QActionGroup(self)
         behaviour_group.setExclusive(True)
         self.drop_behaviour_actions: dict[str, QAction] = {}
@@ -1880,18 +2272,6 @@ class SheepyPadWindow(QMainWindow):
             self.toggle_dark_editor,
             checkable=True,
         )
-        self.appimage_dark_action: QAction | None = None
-        if self.appimage_theme_available:
-            self.appimage_dark_action = self._add_action(
-                self.view_menu,
-                "Dark Mode",
-                self.toggle_appimage_dark_mode,
-                checkable=True,
-            )
-            self.appimage_dark_action.setToolTip(
-                "Use the AppImage-only Breeze-inspired dark theme; "
-                "turn off for light mode."
-            )
         self._add_action(self.view_menu, "Display Font...", self.choose_font)
 
     def _make_run_menu(self) -> None:
@@ -2023,10 +2403,6 @@ class SheepyPadWindow(QMainWindow):
         self.status_bar_action.setChecked(self.show_status_bar)
         self.view_only_action.setChecked(self.view_only)
         self.dark_editor_action.setChecked(self.dark_editor)
-        if self.appimage_dark_action is not None:
-            self.appimage_dark_action.setChecked(
-                self.effective_appimage_theme() == "dark"
-            )
         for mode, action in self.layout_actions.items():
             action.setChecked(mode == self.layout_mode)
         for mode, action in self.drop_behaviour_actions.items():
@@ -2270,76 +2646,6 @@ class SheepyPadWindow(QMainWindow):
                 window._apply_search_highlights()
         self._save_preferences()
 
-    def effective_appimage_theme(self) -> str:
-        """Return the one-launch override or the saved AppImage choice."""
-        return self.appimage_theme_override or self.appimage_theme
-
-    def apply_appimage_theme(
-        self,
-        theme: str,
-        *,
-        update_actions: bool = True,
-    ) -> None:
-        """Apply bundled AppImage QSS without changing portable/source builds."""
-        if not self.appimage_theme_available:
-            return
-        if theme not in ("dark", "light", "system"):
-            return
-
-        application = QApplication.instance()
-        if application is None:
-            return
-
-        original_palette = application.property("sheepy_pad_original_palette")
-        if isinstance(original_palette, QPalette):
-            application.setPalette(original_palette)
-
-        if theme == "system":
-            application.setStyleSheet("")
-            original_style = application.property("sheepy_pad_original_style")
-            restored_style = (
-                QStyleFactory.create(str(original_style))
-                if original_style
-                else None
-            )
-            if restored_style is not None:
-                application.setStyle(restored_style)
-        else:
-            stylesheet_path = self.appimage_theme_files.get(theme)
-            if stylesheet_path is None:
-                return
-            try:
-                stylesheet = stylesheet_path.read_text(encoding="utf-8")
-            except OSError:
-                return
-            fusion_style = QStyleFactory.create("Fusion")
-            if fusion_style is not None:
-                application.setStyle(fusion_style)
-            application.setStyleSheet(stylesheet)
-
-        for window in tuple(OPEN_WINDOWS):
-            if update_actions:
-                action = window.appimage_dark_action
-                if action is not None:
-                    action.blockSignals(True)
-                    action.setChecked(theme == "dark")
-                    action.blockSignals(False)
-                window._refresh_search_icons()
-
-    def toggle_appimage_dark_mode(self, checked: bool) -> None:
-        """Switch every AppImage window between bundled dark and light QSS."""
-        if not self.appimage_theme_available:
-            return
-        selected_theme = "dark" if checked else "light"
-
-        # A menu choice takes precedence over a launch-only override.
-        os.environ.pop("SHEEPY_PAD_APPIMAGE_THEME", None)
-        for window in tuple(OPEN_WINDOWS):
-            window.appimage_theme = selected_theme
-            window.appimage_theme_override = None
-        self.apply_appimage_theme(selected_theme)
-        self._save_preferences()
-
     # ------------------------------------------------------------------
     # File handling
     # ------------------------------------------------------------------
@@ -2557,7 +2863,7 @@ class SheepyPadWindow(QMainWindow):
         self._set_document_active(True)
         if cursor_offset is not None:
             cursor = self.editor.textCursor()
-            cursor.setPosition(max(0, min(int(cursor_offset), len(text))))
+            cursor.setPosition(Utf16Offsets(text).to_qt(int(cursor_offset)))
             self.editor.setTextCursor(cursor)
         self.editor.document().setModified(bool(text))
         self._update_title()
@@ -2587,7 +2893,7 @@ class SheepyPadWindow(QMainWindow):
         document = self.editor.document()
         current_line = cursor.blockNumber() + 1
         total_lines = max(1, document.blockCount())
-        current_column = cursor.positionInBlock() + 1
+        current_column = Utf16Offsets(cursor.block().text()).to_python(cursor.positionInBlock()) + 1
         total_characters = max(0, document.characterCount() - 1)
         self.operation_mode_label.setText(
             "Overwrite" if self.editor.overwriteMode() else "Insert"
@@ -3511,11 +3817,13 @@ class SheepyPadWindow(QMainWindow):
         pattern = re.compile(re.escape(query), flags)
         matches: list[tuple[int, int]] = []
         self.search_results_truncated = False
+        offsets = Utf16Offsets(text)
         for match in pattern.finditer(text):
             if len(matches) >= MAX_SEARCH_MATCHES:
                 self.search_results_truncated = True
                 break
-            matches.append(match.span())
+            start, end = match.span()
+            matches.append((offsets.to_qt(start), offsets.to_qt(end)))
         self.search_matches = matches
         self.search_match_starts = [start for start, _end in matches]
         self.search_match_ends = [end for _start, end in matches]
@@ -3696,8 +4004,8 @@ class SheepyPadWindow(QMainWindow):
             selected = cursor.selectedText().replace("\u2029", "\n")
         resulting_size = (
             max(0, self.editor.document().characterCount() - 1)
-            - len(selected)
-            + len(replacement)
+            - (cursor.selectionEnd() - cursor.selectionStart())
+            + utf16_length(replacement)
         )
         if resulting_size > MAX_DOCUMENT_CHARACTERS:
             QMessageBox.warning(
@@ -3723,7 +4031,10 @@ class SheepyPadWindow(QMainWindow):
         pattern = re.compile(re.escape(query), flags)
         current = self.editor.toPlainText()
         count = sum(1 for _match in pattern.finditer(current))
-        estimated_size = len(current) + count * (len(replacement) - len(query))
+        estimated_size = (
+            utf16_length(current)
+            + count * (utf16_length(replacement) - utf16_length(query))
+        )
         if estimated_size > MAX_DOCUMENT_CHARACTERS:
             QMessageBox.warning(
                 self,
@@ -3802,19 +4113,19 @@ class SheepyPadWindow(QMainWindow):
     ) -> Path | None:
         if self.file_path is None:
             return None
-        if self.working_directory_mode != "custom":
-            return self.file_path.parent
-        candidate = Path(self.custom_working_directory).expanduser()
-        if candidate.is_dir():
-            return candidate.resolve(strict=False)
-        if show_error:
-            QMessageBox.warning(
-                self,
-                app_dialog_title("Working Directory Unavailable"),
-                "The selected working directory no longer exists. Choose another "
-                "directory from Run → Working Directory, or return to the script folder.",
-            )
-        return None
+        selected = (self.custom_working_directory if self.working_directory_mode == "custom"
+                    else self.file_path.parent)
+        try:
+            return validated_working_directory(selected)
+        except ValueError as error:
+            if show_error:
+                QMessageBox.warning(
+                    self,
+                    app_dialog_title("Working Directory Unavailable"),
+                    f"{error} Choose a valid directory from Run → Working Directory "
+                    "or return to the script folder.",
+                )
+            return None
 
     def select_interpreter(self) -> None:
         if self.file_path is None:
@@ -3905,7 +4216,8 @@ class SheepyPadWindow(QMainWindow):
             self.interpreter_overrides[suffix] = resolved_custom
         else:
             self.interpreter_overrides[suffix] = selected
-        self._save_preferences()
+        if not self._save_preferences():
+            return
         resolution = self.runtime_launcher.resolve_interpreter(
             self.file_path,
             self._current_interpreter_override(),
@@ -3972,7 +4284,18 @@ class SheepyPadWindow(QMainWindow):
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel,
             dialog,
         )
-        buttons.accepted.connect(dialog.accept)
+        chosen_directory: list[Path] = []
+
+        def accept_directory() -> None:
+            if not use_script_folder.isChecked():
+                try:
+                    chosen_directory[:] = [validated_working_directory(directory_input.text())]
+                except ValueError as error:
+                    QMessageBox.warning(dialog, app_dialog_title("Invalid Working Directory"), str(error))
+                    return  # Keep the dialog and entered value available for correction.
+            dialog.accept()
+
+        buttons.accepted.connect(accept_directory)
         buttons.rejected.connect(dialog.reject)
         layout.addWidget(buttons)
         if dialog.exec() != QDialog.DialogCode.Accepted:
@@ -3981,24 +4304,17 @@ class SheepyPadWindow(QMainWindow):
         if use_script_folder.isChecked():
             self.working_directory_mode = "script"
         else:
-            selected = Path(directory_input.text().strip()).expanduser()
-            if not selected.is_dir():
-                QMessageBox.warning(
-                    self,
-                    app_dialog_title("Invalid Working Directory"),
-                    "Choose an existing directory.",
-                )
-                return
             self.working_directory_mode = "custom"
-            self.custom_working_directory = str(selected.resolve(strict=False))
-        self._save_preferences()
+            self.custom_working_directory = str(chosen_directory[0])
+        if not self._save_preferences():
+            return
         selected_dir = self._resolved_working_directory(show_error=False)
         self.show_status(
             f"Working directory: {selected_dir}" if selected_dir else "Working directory updated."
         )
 
     def manage_environment_profiles(self) -> None:
-        dialog = QDialog(self)
+        dialog = ProtectedProfileDialog(self)
         dialog.setWindowTitle(app_dialog_title("Environment Profiles"))
         dialog.setWindowIcon(self.windowIcon())
         dialog.setModal(True)
@@ -4006,6 +4322,7 @@ class SheepyPadWindow(QMainWindow):
 
         profiles = {name: dict(values) for name, values in self.environment_profiles.items()}
         active_profile = self.active_environment_profile
+        editing_name = active_profile
         layout = QVBoxLayout(dialog)
         intro = QLabel(
             "Profiles add environment variables to normal and terminal script launches. "
@@ -4044,145 +4361,184 @@ class SheepyPadWindow(QMainWindow):
         bottom.addWidget(close_buttons)
         layout.addLayout(bottom)
 
-        loading_profile = False
-
-        def populate(selected_name: str | None = None) -> None:
-            nonlocal loading_profile
-            loading_profile = True
-            profile_combo.clear()
-            for name in sorted(profiles, key=lambda value: (value != "Default", value.casefold())):
-                profile_combo.addItem(name)
-            target = selected_name if selected_name in profiles else active_profile
-            index = profile_combo.findText(target)
-            if index >= 0:
-                profile_combo.setCurrentIndex(index)
-            loading_profile = False
-            load_current()
-
-        def load_current() -> None:
-            if loading_profile:
-                return
-            name = profile_combo.currentText()
+        def show_profile(name: str) -> None:
+            nonlocal editing_name
+            editing_name = name
+            blocked = profile_combo.blockSignals(True)
+            profile_combo.setCurrentIndex(profile_combo.findText(name))
+            profile_combo.blockSignals(blocked)
             editor.setPlainText(format_environment_lines(profiles.get(name, {})))
             delete_button.setEnabled(name != "Default")
+            new_button.setEnabled(len(profiles) < 8)
             active_label.setText(f"Active profile: {active_profile}")
 
-        def save_current(*_args) -> bool:
-            name = profile_combo.currentText()
-            if not name:
+        def populate(name: str) -> None:
+            blocked = profile_combo.blockSignals(True)
+            profile_combo.clear()
+            for item in sorted(profiles, key=lambda v: (v != "Default", v.casefold())):
+                profile_combo.addItem(item)
+            profile_combo.blockSignals(blocked)
+            show_profile(name if name in profiles else active_profile)
+
+        def persist(candidate: dict[str, dict[str, str]], selected_active: str) -> bool:
+            previous = self.environment_profiles
+            previous_active = self.active_environment_profile
+            self.environment_profiles = {name: dict(values) for name, values in candidate.items()}
+            self.active_environment_profile = selected_active
+            if not self._save_preferences():
+                self.environment_profiles = previous
+                self.active_environment_profile = previous_active
                 return False
-            raw = editor.toPlainText()
-            if len(raw) > 16 * 1600:
-                QMessageBox.warning(
-                    dialog,
-                    app_dialog_title("Profile Too Large"),
-                    "The environment profile is too large.",
-                )
-                return False
-            try:
-                profiles[name] = parse_environment_lines(raw)
-            except ValueError as error:
-                QMessageBox.warning(
-                    dialog,
-                    app_dialog_title("Invalid Environment Profile"),
-                    str(error),
-                )
-                return False
-            self.environment_profiles = {key: dict(value) for key, value in profiles.items()}
-            self.active_environment_profile = active_profile
-            self._save_preferences()
-            self.show_status(f"Saved environment profile {name}.")
             return True
 
+        def dirty() -> bool:
+            return editor.toPlainText() != format_environment_lines(profiles[editing_name])
+
+        def save_current() -> bool:
+            candidate = {name: dict(values) for name, values in profiles.items()}
+            raw = editor.toPlainText()
+            if len(raw) > 16 * 1600:
+                QMessageBox.warning(dialog, app_dialog_title("Profile Too Large"),
+                                    "The environment profile is too large.")
+                return False
+            try:
+                candidate[editing_name] = parse_environment_lines(raw)
+            except ValueError as error:
+                QMessageBox.warning(dialog, app_dialog_title("Invalid Environment Profile"), str(error))
+                return False
+            if not persist(candidate, active_profile):
+                return False
+            profiles.clear()
+            profiles.update(candidate)
+            self.show_status(f"Saved environment profile {editing_name}.")
+            return True
+
+        def guard_dirty() -> bool:
+            if not dirty():
+                return True
+            message = QMessageBox(dialog)
+            message.setWindowTitle(app_dialog_title("Unsaved Environment Profile Changes"))
+            message.setText(f"Save changes to '{editing_name}' before leaving this profile?")
+            save = message.addButton("Save", QMessageBox.ButtonRole.AcceptRole)
+            discard = message.addButton("Discard", QMessageBox.ButtonRole.DestructiveRole)
+            cancel = message.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
+            message.setDefaultButton(cancel)
+            message.setEscapeButton(cancel)
+            message.exec()
+            if message.clickedButton() is save:
+                return save_current()
+            if message.clickedButton() is discard:
+                editor.setPlainText(format_environment_lines(profiles[editing_name]))
+                return True
+            return False
+
+        def change_profile(name: str) -> None:
+            if name == editing_name or name not in profiles:
+                return
+            if not guard_dirty():
+                blocked = profile_combo.blockSignals(True)
+                profile_combo.setCurrentIndex(profile_combo.findText(editing_name))
+                profile_combo.blockSignals(blocked)
+                return
+            show_profile(name)
+
         def new_profile() -> None:
+            if len(profiles) >= 8:
+                QMessageBox.warning(dialog, app_dialog_title("Environment Profile Limit"),
+                                    "At most eight environment profiles are supported, including Default. "
+                                    "Delete a profile before creating another.")
+                return
             name, accepted = QInputDialog.getText(
-                dialog,
-                app_dialog_title("New Environment Profile"),
-                "Profile name:",
-            )
+                dialog, app_dialog_title("New Environment Profile"), "Profile name:")
             name = name.strip()
             if not accepted or not name:
                 return
             if len(name) > 64 or name in profiles:
-                QMessageBox.warning(
-                    dialog,
-                    app_dialog_title("Invalid Profile Name"),
-                    "Use a unique profile name of at most 64 characters.",
-                )
+                QMessageBox.warning(dialog, app_dialog_title("Invalid Profile Name"),
+                                    "Use a unique profile name of at most 64 characters.")
                 return
-            profiles[name] = {}
+            if not guard_dirty():
+                return
+            candidate = {key: dict(value) for key, value in profiles.items()}
+            candidate[name] = {}
+            if not persist(candidate, active_profile):
+                return
+            profiles.clear()
+            profiles.update(candidate)
             populate(name)
 
         def rename_profile() -> None:
             nonlocal active_profile
-            old_name = profile_combo.currentText()
+            old_name = editing_name
             if not old_name or old_name == "Default":
                 return
             name, accepted = QInputDialog.getText(
-                dialog,
-                app_dialog_title("Rename Environment Profile"),
-                "Profile name:",
-                text=old_name,
-            )
+                dialog, app_dialog_title("Rename Environment Profile"),
+                "Profile name:", text=old_name)
             name = name.strip()
             if not accepted or not name or name == old_name:
                 return
             if len(name) > 64 or name in profiles:
-                QMessageBox.warning(
-                    dialog,
-                    app_dialog_title("Invalid Profile Name"),
-                    "Use a unique profile name of at most 64 characters.",
-                )
+                QMessageBox.warning(dialog, app_dialog_title("Invalid Profile Name"),
+                                    "Use a unique profile name of at most 64 characters.")
                 return
-            profiles[name] = profiles.pop(old_name)
-            if active_profile == old_name:
-                active_profile = name
+            if not guard_dirty():
+                return
+            candidate = {key: dict(value) for key, value in profiles.items()}
+            candidate[name] = candidate.pop(old_name)
+            new_active = name if active_profile == old_name else active_profile
+            if not persist(candidate, new_active):
+                return
+            profiles.clear()
+            profiles.update(candidate)
+            active_profile = new_active
             populate(name)
 
         def delete_profile() -> None:
             nonlocal active_profile
-            name = profile_combo.currentText()
+            name = editing_name
             if not name or name == "Default":
                 return
             answer = QMessageBox.question(
-                dialog,
-                app_dialog_title("Delete Environment Profile"),
+                dialog, app_dialog_title("Delete Environment Profile"),
                 f"Delete environment profile '{name}'?",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No,
-            )
-            if answer != QMessageBox.StandardButton.Yes:
+                QMessageBox.StandardButton.No)
+            if answer != QMessageBox.StandardButton.Yes or not guard_dirty():
                 return
-            profiles.pop(name, None)
-            if active_profile == name:
-                active_profile = "Default"
-            populate(active_profile)
+            candidate = {key: dict(value) for key, value in profiles.items()}
+            candidate.pop(name)
+            new_active = "Default" if active_profile == name else active_profile
+            if not persist(candidate, new_active):
+                return
+            profiles.clear()
+            profiles.update(candidate)
+            active_profile = new_active
+            populate(new_active)
 
         def set_active() -> None:
             nonlocal active_profile
-            name = profile_combo.currentText()
-            if not name:
+            if not guard_dirty():
                 return
-            if not save_current():
+            name = editing_name
+            if name == active_profile:
+                return
+            if not persist(profiles, name):
                 return
             active_profile = name
-            self.active_environment_profile = name
-            self._save_preferences()
             active_label.setText(f"Active profile: {name}")
             self.show_status(f"Active environment profile: {name}")
 
-        profile_combo.currentTextChanged.connect(lambda _name: load_current())
+        profile_combo.currentTextChanged.connect(change_profile)
         save_profile.clicked.connect(save_current)
         new_button.clicked.connect(new_profile)
         rename_button.clicked.connect(rename_profile)
         delete_button.clicked.connect(delete_profile)
         active_button.clicked.connect(set_active)
         close_buttons.rejected.connect(dialog.accept)
+        dialog.may_close = guard_dirty
         populate(active_profile)
         dialog.exec()
-        self.environment_profiles = {key: dict(value) for key, value in profiles.items()}
-        self.active_environment_profile = active_profile
-        self._save_preferences()
 
     def run_with_arguments(self) -> bool:
         if not self._prepare_script_action() or self.file_path is None:
@@ -4256,44 +4612,59 @@ class SheepyPadWindow(QMainWindow):
         buttons = QDialogButtonBox(dialog)
         run_button = buttons.addButton("Run", QDialogButtonBox.ButtonRole.AcceptRole)
         cancel_button = buttons.addButton("Cancel", QDialogButtonBox.ButtonRole.RejectRole)
-        run_button.clicked.connect(dialog.accept)
+        validated_request: list[tuple[tuple[str, ...], Path]] = []
+
+        def accept_run() -> None:
+            try:
+                parsed_arguments = parse_argument_string(arguments_input.text())
+            except ValueError as error:
+                QMessageBox.warning(dialog, app_dialog_title("Invalid Arguments"),
+                                    f"Could not parse the arguments: {error}")
+                return
+            try:
+                selected_directory = validated_working_directory(working_input.text())
+            except ValueError as error:
+                QMessageBox.warning(dialog, app_dialog_title("Invalid Working Directory"),
+                                    str(error))
+                return  # Do not close or lose the entered arguments.
+            validated_request[:] = [(parsed_arguments, selected_directory)]
+            dialog.accept()
+
+        run_button.clicked.connect(accept_run)
         cancel_button.clicked.connect(dialog.reject)
         layout.addWidget(buttons)
         arguments_input.setFocus()
 
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return False
+        extra_arguments, working_directory = validated_request[0]
+        # The directory may have disappeared while the dialog was closing.
         try:
-            extra_arguments = parse_argument_string(arguments_input.text())
+            working_directory = validated_working_directory(working_directory)
         except ValueError as error:
-            QMessageBox.warning(
-                self,
-                app_dialog_title("Invalid Arguments"),
-                f"Could not parse the arguments: {error}",
-            )
-            return False
-        working_directory = Path(working_input.text().strip()).expanduser()
-        if not working_directory.is_dir():
-            QMessageBox.warning(
-                self,
-                app_dialog_title("Invalid Working Directory"),
-                "Choose an existing working directory.",
-            )
+            QMessageBox.warning(self, app_dialog_title("Invalid Working Directory"), str(error))
             return False
 
         profile_name = profile_combo.currentText() or "Default"
         self.last_run_arguments = arguments_input.text()
         self.last_run_in_terminal = terminal_check.isChecked()
         self.active_environment_profile = profile_name
-        self._save_preferences()
+        if not self._save_preferences():
+            return False
         return self._start_script_with_settings(
             extra_arguments=extra_arguments,
             terminal=terminal_check.isChecked(),
             profile_name=profile_name,
-            working_directory=working_directory.resolve(strict=False),
+            working_directory=working_directory,
         )
 
     def syntax_lint_check(self) -> bool:
+        # Reuse the existing progress window instead of running overlapping checks.
+        if self._syntax_lint_dialog is not None:
+            self._syntax_lint_dialog.show()
+            self._syntax_lint_dialog.raise_()
+            self._syntax_lint_dialog.activateWindow()
+            return False
         if not self._prepare_script_action() or self.file_path is None:
             return False
         resolved = self.runtime_launcher.resolve_interpreter(
@@ -4319,9 +4690,7 @@ class SheepyPadWindow(QMainWindow):
                 "s=f.read(); f.close(); compile(s,sys.argv[1],'exec')"
             )
             syntax_command = [program, "-c", compile_code, str(self.file_path)]
-        elif "fish" in basename:
-            syntax_command = [program, "-n", str(self.file_path)]
-        elif any(shell in basename for shell in ("bash", "zsh", "sh")):
+        elif "fish" in basename or any(shell in basename for shell in ("bash", "zsh", "sh")):
             syntax_command = [program, "-n", str(self.file_path)]
         else:
             QMessageBox.information(
@@ -4329,34 +4698,6 @@ class SheepyPadWindow(QMainWindow):
                 app_dialog_title("Syntax / Lint Check"),
                 "The selected custom interpreter does not advertise a supported "
                 "syntax-check mode. Choose Automatic or a Python, sh, bash, zsh or fish interpreter.",
-            )
-            return False
-
-        try:
-            syntax_result = subprocess.run(
-                syntax_command,
-                cwd=working_directory,
-                env=environment,
-                capture_output=True,
-                text=True,
-                errors="replace",
-                timeout=15,
-                check=False,
-            )
-        except (OSError, subprocess.TimeoutExpired) as error:
-            QMessageBox.critical(
-                self,
-                app_dialog_title("Syntax Check Failed"),
-                str(error),
-            )
-            return False
-
-        syntax_output = (syntax_result.stdout + syntax_result.stderr).strip()
-        if syntax_result.returncode != 0:
-            QMessageBox.warning(
-                self,
-                app_dialog_title("Syntax Check"),
-                (syntax_output or "The interpreter reported a syntax error.")[:20000],
             )
             return False
 
@@ -4375,47 +4716,21 @@ class SheepyPadWindow(QMainWindow):
                 lint_command = [shellcheck, str(self.file_path)]
                 lint_name = "ShellCheck"
 
-        if lint_command is None:
-            QMessageBox.information(
-                self,
-                app_dialog_title("Syntax / Lint Check"),
-                f"Syntax OK using {program} ({source}).\n\n"
-                "No compatible optional linter was found; the syntax check passed.",
-            )
-            return True
-
-        try:
-            lint_result = subprocess.run(
-                lint_command,
-                cwd=working_directory,
-                env=environment,
-                capture_output=True,
-                text=True,
-                errors="replace",
-                timeout=30,
-                check=False,
-            )
-        except (OSError, subprocess.TimeoutExpired) as error:
-            QMessageBox.warning(
-                self,
-                app_dialog_title("Lint Check"),
-                f"Syntax OK, but {lint_name} could not complete: {error}",
-            )
-            return True
-
-        lint_output = (lint_result.stdout + lint_result.stderr).strip()
-        if lint_result.returncode == 0:
-            QMessageBox.information(
-                self,
-                app_dialog_title("Syntax / Lint Check"),
-                f"Syntax OK using {program} ({source}).\n{lint_name}: no issues reported.",
-            )
-            return True
-        QMessageBox.warning(
+        dialog = SyntaxLintDialog(
             self,
-            app_dialog_title("Lint Check"),
-            (f"Syntax OK. {lint_name} reported:\n\n{lint_output}" if lint_output else f"Syntax OK. {lint_name} reported issues.")[:20000],
+            syntax_command=syntax_command,
+            lint_command=lint_command,
+            lint_name=lint_name,
+            working_directory=working_directory,
+            environment=environment,
+            interpreter_description=f"{program} ({source})",
         )
+        self._syntax_lint_dialog = dialog
+        # Clear the reference on close immediately, before Qt's deferred delete.
+        dialog.finished.connect(lambda _result: setattr(self, "_syntax_lint_dialog", None))
+        dialog.destroyed.connect(lambda _obj=None: setattr(self, "_syntax_lint_dialog", None))
+        dialog.show()
+        dialog.begin()
         return True
 
     def _start_script_with_settings(
@@ -4435,7 +4750,14 @@ class SheepyPadWindow(QMainWindow):
                 "A script is already running in this window.",
             )
             return False
-        cwd = working_directory or self._resolved_working_directory()
+        if working_directory is not None:
+            try:
+                cwd = validated_working_directory(working_directory)
+            except ValueError as error:
+                QMessageBox.warning(self, app_dialog_title("Invalid Working Directory"), str(error))
+                return False
+        else:
+            cwd = self._resolved_working_directory()
         if cwd is None:
             return False
         environment = self._active_environment(profile_name)
@@ -5364,24 +5686,14 @@ class SheepyPadWindow(QMainWindow):
         dialog.exec()
 
     def _documentation_path(self) -> Path | None:
-        """Locate the bundled README in source, frozen and AppImage modes."""
-        candidates = [
-            self.runtime_paths.package_root / "docs" / "README.md",
-            Path(__file__).resolve().parent / "docs" / "README.md",
-        ]
-        appdir = os.environ.get("APPDIR", "").strip()
-        if appdir:
-            candidates.append(
-                Path(appdir) / "usr" / "share" / "doc" / "sheepy-pad" / "README.md"
-            )
-        seen: set[Path] = set()
-        for candidate in candidates:
-            path = absolute_user_path(candidate)
-            if path in seen:
-                continue
-            seen.add(path)
-            if path.is_file():
-                return path
+        """Locate the official source-root README, not the legacy internal Help file."""
+        candidates = (
+            self.runtime_paths.launcher_root / "README.md",
+            self.runtime_paths.package_root.parent / "README.md",
+        )
+        for candidate in dict.fromkeys(absolute_user_path(path) for path in candidates):
+            if candidate.is_file():
+                return candidate
         return None
 
     def open_documentation(self) -> bool:
@@ -5417,7 +5729,45 @@ class SheepyPadWindow(QMainWindow):
     # Informational dialogs
     # ------------------------------------------------------------------
 
+    def _shortcut_catalog(self) -> dict[str, list[tuple[str, QAction]]]:
+        """Read the current QAction shortcuts from the live application menus."""
+        def collect(menu: QMenu) -> list[tuple[str, QAction]]:
+            entries = []
+            for action in menu.actions():
+                submenu = action.menu()
+                if submenu is not None:
+                    entries.extend(collect(submenu))
+                    continue
+                if action.isSeparator():
+                    continue
+                shortcut = action.shortcut().toString(
+                    QKeySequence.SequenceFormat.NativeText
+                ).strip()
+                if shortcut:
+                    entries.append((action.text(), action))
+            return entries
+
+        catalog = {
+            "File": collect(self.file_menu),
+            "Edit": collect(self.edit_menu),
+            "View": collect(self.view_menu),
+            "Run": collect(self.run_menu),
+            "Help": collect(self.help_menu),
+        }
+        # Sheepy's Find shortcuts are genuine window QActions rather than
+        # menu entries; inventory them dynamically without hard-coded strings.
+        for label, action in (
+            ("Find", self.focus_find_action),
+            ("Next Match", self.find_next_action),
+            ("Previous Match", self.find_previous_action),
+            ("Clear Search", self.clear_search_action),
+        ):
+            if action.shortcut().toString(QKeySequence.SequenceFormat.NativeText):
+                catalog["Edit"].append((label, action))
+        return catalog
+
     def show_shortcuts_dialog(self) -> None:
+        """Nuxpad 2.4.0 live two-column inventory with fuzzy token filtering."""
         if self.shortcuts_dialog is not None:
             self.shortcuts_dialog.show()
             self.shortcuts_dialog.raise_()
@@ -5425,132 +5775,95 @@ class SheepyPadWindow(QMainWindow):
             return
 
         dialog = QDialog(self)
+        dialog.setObjectName("keyboardShortcutsDialog")
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         dialog.setWindowTitle(app_dialog_title("Keyboard Shortcuts"))
         dialog.setWindowIcon(self.windowIcon())
         dialog.setModal(False)
-        dialog.setMinimumWidth(980)
+        dialog.resize(700, 560)
 
-        layout = QVBoxLayout(dialog)
-        layout.setContentsMargins(18, 16, 18, 14)
-        layout.setSpacing(12)
+        outer = QVBoxLayout(dialog)
+        filter_row = QHBoxLayout()
+        search = QLineEdit(dialog)
+        search.setPlaceholderText("Search commands or shortcuts")
+        search.setClearButtonEnabled(True)
+        search.setAccessibleName("Search keyboard shortcuts")
 
-        columns = QHBoxLayout()
-        columns.setSpacing(22)
-        layout.addLayout(columns)
+        catalog = self._shortcut_catalog()
+        category = QComboBox(dialog)  # Native Qt appearance; no Nuxpad themes.
+        category.setObjectName("keyboardShortcutsMenu")
+        category.setAccessibleName("Shortcut menu")
+        category.addItems(["All", *catalog.keys()])
+        filter_row.addWidget(search, 1)
+        filter_row.addWidget(QLabel("Menu:", dialog))
+        filter_row.addWidget(category)
+        outer.addLayout(filter_row)
 
-        left_column = QVBoxLayout()
-        middle_column = QVBoxLayout()
-        right_column = QVBoxLayout()
-        for column in (left_column, middle_column, right_column):
-            column.setSpacing(12)
-            columns.addLayout(column, 1)
-
-        def add_section(
-            column: QVBoxLayout,
-            title: str,
-            entries: tuple[tuple[str, str], ...],
-        ) -> None:
-            heading = QLabel(f"<b>{title}</b>", dialog)
-            heading.setTextFormat(Qt.TextFormat.RichText)
-            column.addWidget(heading)
-
-            table = QFormLayout()
-            table.setHorizontalSpacing(18)
-            table.setVerticalSpacing(5)
-            table.setFieldGrowthPolicy(
-                QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow
-            )
-            for action_name, shortcut in entries:
-                action_label = QLabel(action_name, dialog)
-                shortcut_label = QLabel(shortcut, dialog)
-                shortcut_label.setAlignment(
-                    Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        rows: list[tuple[str, str, str, str, tuple[str, ...]]] = []
+        seen: set[tuple[str, str]] = set()
+        for menu_name, entries in catalog.items():
+            for label, action in entries:
+                shortcut = action.shortcut().toString(
+                    QKeySequence.SequenceFormat.NativeText
                 )
-                table.addRow(action_label, shortcut_label)
-            column.addLayout(table)
+                clean_label = label.replace("&", "").replace("…", "").strip()
+                if not shortcut or not clean_label or (clean_label, shortcut) in seen:
+                    continue
+                seen.add((clean_label, shortcut))
+                rows.append((menu_name, clean_label, shortcut,
+                             clean_label.casefold(), shortcut_tokens(shortcut)))
+        rows.sort(key=lambda row: row[1].casefold())
 
-        add_section(
-            left_column,
-            "Application and Files",
-            (
-                ("New", "Ctrl+N"),
-                ("New Window", "Ctrl+Shift+N"),
-                ("Open", "Ctrl+O"),
-                ("Save", "Ctrl+S"),
-                ("Save As", "Ctrl+Shift+S"),
-                ("Documentation", "F1"),
-                ("Exit", "Ctrl+Q"),
-            ),
-        )
-        add_section(
-            left_column,
-            "More Actions",
-            (
-                ("Open in External Editor", "Ctrl+Shift+E"),
-                ("Rename", "F2"),
-                ("Duplicate File", "Ctrl+Shift+D"),
-                ("Open Containing Folder", "Ctrl+Shift+O"),
-                ("Make / Remove Executable", "Ctrl+Shift+X"),
-            ),
-        )
-        left_column.addStretch(1)
+        table = QTableWidget(len(rows), 2, dialog)
+        dialog.table = table
+        table.setAlternatingRowColors(True)
+        table.setHorizontalHeaderLabels(["Command", "Shortcut"])
+        table.horizontalHeader().setStretchLastSection(True)
+        table.verticalHeader().setVisible(False)
+        table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        for index, (_menu, label, shortcut, _search, _tokens) in enumerate(rows):
+            table.setItem(index, 0, QTableWidgetItem(label))
+            table.setItem(index, 1, QTableWidgetItem(shortcut))
+        table.resizeColumnsToContents()
+        outer.addWidget(table, 1)
 
-        add_section(
-            middle_column,
-            "Editing",
-            (
-                ("Undo", "Ctrl+Z"),
-                ("Redo", "Ctrl+Y"),
-                ("Cut", "Ctrl+X"),
-                ("Copy", "Ctrl+C"),
-                ("Paste", "Ctrl+V"),
-                ("Delete", "Delete"),
-                ("Toggle Comment", "Ctrl+/"),
-                ("Duplicate Line / Selection", "Ctrl+D"),
-                ("Delete Line", "Ctrl+Shift+K"),
-                ("Select All", "Ctrl+A"),
-            ),
-        )
-        middle_column.addStretch(1)
+        no_matches = QLabel("No matching shortcuts.", dialog)
+        no_matches.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        no_matches.hide()
+        outer.addWidget(no_matches)
 
-        add_section(
-            right_column,
-            "Search and Navigation",
-            (
-                ("Find", "Ctrl+F"),
-                ("Next Match", "F3"),
-                ("Previous Match", "Shift+F3"),
-                ("Replace", "Ctrl+H"),
-                ("Go To Line", "Ctrl+G"),
-            ),
-        )
-        add_section(
-            right_column,
-            "Run",
-            (
-                ("Launch", "F5"),
-                ("Launch in Terminal", "Ctrl+1"),
-                ("Launch as Admin", "Ctrl+Shift+1"),
-                ("Run with Arguments", "Ctrl+2"),
-                ("Syntax / Lint Check", "Ctrl+3"),
-                ("Select Interpreter", "Ctrl+4"),
-                ("Working Directory", "Ctrl+5"),
-                ("Environment Profiles", "Ctrl+6"),
-                ("Library", "Ctrl+L"),
-                ("Stop", "Shift+F5"),
-                ("Force Stop", "Ctrl+Shift+F5"),
-            ),
-        )
-        right_column.addStretch(1)
+        def apply_filter() -> None:
+            query = search.text().strip().casefold()
+            selected = category.currentText()
+            any_visible = False
+            for index, (menu_name, _label, _shortcut,
+                        label_search, shortcut_tokens_value) in enumerate(rows):
+                visible = (
+                    (selected == "All" or selected == menu_name)
+                    and (not query or query in label_search
+                         or shortcut_query_matches(query, shortcut_tokens_value))
+                )
+                table.setRowHidden(index, not visible)
+                any_visible = any_visible or visible
+            table.setVisible(any_visible)
+            no_matches.setVisible(not any_visible)
 
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close, dialog)
-        buttons.rejected.connect(dialog.close)
-        layout.addWidget(buttons)
-        dialog.finished.connect(
-            lambda _result: setattr(self, "shortcuts_dialog", None)
-        )
+        search.textChanged.connect(apply_filter)
+        category.currentTextChanged.connect(apply_filter)
+        apply_filter()
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok, dialog)
+        ok_button = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        if ok_button is not None:
+            ok_button.setText("OK")
+        buttons.accepted.connect(dialog.close)
+        outer.addWidget(buttons)
+        dialog.finished.connect(lambda _result: setattr(self, "shortcuts_dialog", None))
         self.shortcuts_dialog = dialog
         dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
+        search.setFocus(Qt.FocusReason.ShortcutFocusReason)
 
     def show_about_dialog(self) -> None:
         if self.about_dialog is not None:
@@ -5613,10 +5926,10 @@ class SheepyPadWindow(QMainWindow):
             f"{GITHUB_URL}</a><br>"
             "Built on Python, PyQt6, Python Lair 2 and the Nuxpad 2 "
             "interface framework.<br>"
-            f"<b>Preferences:</b> {preferences_path}<br><br>"
-            "Copyright © 2026 Bruno Machado<br>"
-            "[<a href='https://github.com/brunonlinespace/'>"
-            "https://github.com/brunonlinespace/</a>]<br>"
+            f"<b>Configuration:</b> {preferences_path}<br><br>"
+            "Copyright © 2026 Bruno Machado "
+            "(<a href='https://github.com/brunonlinespace/'>"
+            "brunonlinespace</a>)<br>"
             "Licensed under the GNU General Public License v3 or later.",
             dialog,
         )
@@ -5726,13 +6039,30 @@ class SheepyPadWindow(QMainWindow):
         if not self.check_save_changes():
             event.ignore()
             return
+        if not self._save_preferences(report_error=False):
+            error = self._last_preferences_error
+            if isinstance(error, PreferencesConflictError):
+                choice = self._resolve_preferences_conflict_on_close()
+                if choice == "reload":
+                    self._reload_saved_preferences()
+                    event.ignore()
+                    return
+                if choice != "discard":
+                    event.ignore()
+                    return
+            elif not self._resolve_unsaved_preferences_on_close(error):
+                event.ignore()
+                return
+        # All user-controlled cancellation and preference recovery must finish
+        # before terminating a child process, terminal session, or syntax checker.
+        if self._syntax_lint_dialog is not None:
+            self._syntax_lint_dialog.close()
         if self.process.state() != QProcess.ProcessState.NotRunning:
             self.process.terminate()
             if not self.process.waitForFinished(1000):
                 self.process.kill()
         if self.terminal_session is not None:
             self._stop_terminal_session(signal.SIGTERM)
-        self._save_preferences()
         event.accept()
 
 
@@ -5743,11 +6073,6 @@ def parse_arguments(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("files", nargs="*", help="Runnable script files to open")
     parser.add_argument("--version", action="version", version=f"{APP_NAME} {APP_VERSION}")
     parser.add_argument(
-        "--appimage-theme",
-        choices=("dark", "light", "system"),
-        help="Override AppImage chrome theme for this launch.",
-    )
-    parser.add_argument(
         "--sheepy-pad-smoke-test",
         action="store_true",
         help=argparse.SUPPRESS,
@@ -5757,8 +6082,6 @@ def parse_arguments(argv: list[str]) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     arguments = parse_arguments(sys.argv[1:] if argv is None else argv)
-    if arguments.appimage_theme:
-        os.environ["SHEEPY_PAD_APPIMAGE_THEME"] = arguments.appimage_theme
     application = QApplication(sys.argv[:1])
     application.setApplicationName(APP_NAME)
     application.setApplicationVersion(APP_VERSION)
@@ -5770,8 +6093,6 @@ def main(argv: list[str] | None = None) -> int:
     )
     if runtime_paths.icon_path.is_file():
         application.setWindowIcon(QIcon(str(runtime_paths.icon_path)))
-    application.setProperty("sheepy_pad_original_palette", QPalette(application.palette()))
-    application.setProperty("sheepy_pad_original_style", application.style().objectName())
 
     valid_files = [
         absolute_user_path(value)

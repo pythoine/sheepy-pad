@@ -7,6 +7,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+from uuid import uuid4
+import textwrap
 
 SUPPORTED_LIBRARY_SUFFIXES = (".py", ".pyw", ".sh", ".bash", ".zsh", ".fish")
 CURSOR_MARKER = "[[cursor]]"
@@ -1009,7 +1011,12 @@ def custom_entries_from_preferences(value: object) -> tuple[LibraryEntry, ...]:
             continue
         key = raw.get("key")
         label = raw.get("label")
-        suffix = normalise_suffix(raw.get("suffix"))
+        suffix = raw.get("suffix")
+        # Historical stored records are not imports. Do not reinterpret an
+        # unsupported suffix as Python (the raw record stays in preferences
+        # until the user has exported a recovery copy).
+        if not isinstance(suffix, str) or suffix not in SUPPORTED_LIBRARY_SUFFIXES:
+            continue
         body = raw.get("body")
         description = raw.get("description", "User-defined snippet.")
         if not isinstance(key, str) or not key.startswith("custom-") or key in seen:
@@ -1034,6 +1041,132 @@ def custom_entries_from_preferences(value: object) -> tuple[LibraryEntry, ...]:
             )
         )
     return tuple(result)
+
+
+
+class SnippetImportError(ValueError):
+    """Invalid external collection; never silently normalise or drop entries."""
+
+
+def validate_snippet_collection(value: object) -> tuple[list[LibraryEntry], list[str]]:
+    """Validate a complete exported collection without changing the user layer.
+
+    Unlike the permissive stored-preferences loader, imported records are
+    all-or-nothing. An explicit empty list is valid; a missing or invalid list
+    is not. Preserve the original export format and built-in favourite keys.
+    """
+    if not isinstance(value, dict) or value.get("format") != "sheepy-pad-snippets":
+        raise SnippetImportError("This is not a Sheepy Pad snippet collection.")
+    if type(value.get("version")) is not int or value["version"] != 1:
+        raise SnippetImportError("Unsupported snippet collection version.")
+    raw = value.get("custom_snippets")
+    if not isinstance(raw, list):
+        raise SnippetImportError("custom_snippets must be a list.")
+    if len(raw) > MAX_CUSTOM_SNIPPETS:
+        raise SnippetImportError(
+            f"The collection exceeds {MAX_CUSTOM_SNIPPETS} custom snippets."
+        )
+    keys: set[str] = set()
+    incoming: list[LibraryEntry] = []
+    for index, item in enumerate(raw, 1):
+        if not isinstance(item, dict):
+            raise SnippetImportError(f"Snippet {index} must be an object.")
+        key, label, suffix, body = (
+            item.get("key"), item.get("label"), item.get("suffix"), item.get("body")
+        )
+        description = item.get("description", "User-defined snippet.")
+        if (not isinstance(key, str) or not key.startswith("custom-")
+                or not key[7:] or len(key) > 128 or key in keys
+                or key in BUILTIN_ENTRY_BY_KEY):
+            raise SnippetImportError(f"Snippet {index} has an invalid or duplicate key.")
+        if not isinstance(label, str) or not 1 <= len(label.strip()) <= 120:
+            raise SnippetImportError(f"Snippet {index} has an invalid label.")
+        if not isinstance(suffix, str) or suffix not in SUPPORTED_LIBRARY_SUFFIXES:
+            raise SnippetImportError(f"Snippet {index} has an unsupported suffix.")
+        if not isinstance(body, str) or len(body.encode("utf-8")) > MAX_SNIPPET_BODY:
+            raise SnippetImportError(f"Snippet {index} has an invalid or oversized body.")
+        if not isinstance(description, str) or len(description) > 500:
+            raise SnippetImportError(f"Snippet {index} has an invalid description.")
+        incoming.append(LibraryEntry(
+            key, label.strip(), "Custom", (suffix,),
+            description.strip() or "User-defined snippet.",
+            lint_hint_for_suffix(suffix), body, True,
+        ))
+        keys.add(key)
+    raw_favourites = value.get("favourites")
+    if not isinstance(raw_favourites, list) or len(raw_favourites) > 128:
+        raise SnippetImportError("favourites must be a list of at most 128 keys.")
+    known = keys | set(BUILTIN_ENTRY_BY_KEY)
+    favourites: list[str] = []
+    for item in raw_favourites:
+        if not isinstance(item, str) or item not in known or item in favourites:
+            raise SnippetImportError("favourites contains an invalid or duplicate key.")
+        favourites.append(item)
+    return incoming, favourites
+
+def legacy_collection_issues(raw: dict[str, object]) -> dict[str, str]:
+    """Find lossy legacy data before bounded loaders can hide the excess."""
+    issues: dict[str, str] = {}
+    snippets = raw.get("custom_library_snippets")
+    if isinstance(snippets, list):
+        if len(snippets) > MAX_CUSTOM_SNIPPETS:
+            issues["custom_library_snippets"] = (
+                f"{len(snippets)} stored custom snippets (limit {MAX_CUSTOM_SNIPPETS})"
+            )
+        elif any(
+            isinstance(item, dict) and
+            (not isinstance(item.get("suffix"), str)
+             or item.get("suffix") not in SUPPORTED_LIBRARY_SUFFIXES)
+            for item in snippets
+        ):
+            issues["custom_library_snippets"] = "stored snippets with unsupported script types"
+    profiles = raw.get("environment_profiles")
+    if isinstance(profiles, dict):
+        count = len(set(profiles) | {"Default"})
+        if count > 8:
+            issues["environment_profiles"] = f"{count} stored environment profiles (limit 8)"
+    return issues
+
+
+def merge_snippet_collections(
+    current: list[LibraryEntry],
+    current_favourites: list[str],
+    incoming: list[LibraryEntry],
+    imported_favourites: list[str],
+) -> tuple[list[LibraryEntry], list[str]]:
+    """Merge validated collections with collision-safe favourite remapping.
+
+    Only incoming keys are remapped; existing entries/favourites never change.
+    Duplicate incoming keys are invalid even when the caller bypasses the
+    external file validator. No merge is committed here.
+    """
+    if len(current) + len(incoming) > MAX_CUSTOM_SNIPPETS:
+        raise SnippetImportError(f"Merge exceeds {MAX_CUSTOM_SNIPPETS} custom snippets.")
+    used = set(BUILTIN_ENTRY_BY_KEY) | {entry.key for entry in current}
+    remapped: dict[str, str] = {}
+    result = list(current)
+    for entry in incoming:
+        if not entry.custom or entry.key in remapped:
+            raise SnippetImportError("Imported snippet keys must be unique custom keys.")
+        key = entry.key
+        if key in used:
+            key = f"custom-{uuid4().hex}"
+            while key in used:
+                key = f"custom-{uuid4().hex}"
+        remapped[entry.key] = key
+        used.add(key)
+        result.append(LibraryEntry(
+            key, entry.label, entry.category, entry.suffixes,
+            entry.description, entry.lint_hint, entry.body, entry.custom,
+        ))
+    favourite_keys = set(BUILTIN_ENTRY_BY_KEY) | {e.key for e in result}
+    favourites = list(dict.fromkeys([
+        *current_favourites,
+        *(remapped.get(key, key) for key in imported_favourites),
+    ]))
+    if len(favourites) > 128 or any(key not in favourite_keys for key in favourites):
+        raise SnippetImportError("Merged favourites are invalid or exceed 128 entries.")
+    return result, favourites
 
 
 def serialise_custom_entries(entries: tuple[LibraryEntry, ...] | list[LibraryEntry]) -> list[dict[str, str]]:
@@ -1134,8 +1267,25 @@ def default_library_category(
 
 
 def render_entry(entry: LibraryEntry, selection: str = "") -> tuple[str, int]:
-    """Render selection/cursor markers and return text plus desired cursor offset."""
-    body = entry.body.replace(SELECTION_MARKER, selection)
+    """Render selection markers with relative indentation and cursor offset.
+
+    Never change the template definitions themselves. Apply each marker once,
+    including custom templates containing more than one selection marker.
+    """
+    parts = entry.body.split(SELECTION_MARKER)
+    body = parts[0]
+    for suffix in parts[1:]:
+        prefix_column = body.rsplit("\n", 1)[-1]
+        block_site = not prefix_column.strip()
+        indent = prefix_column if block_site else ""
+        selected = textwrap.dedent(selection.replace("\r\n", "\n")) if selection else ""
+        if selected:
+            selected = selected.replace("\n", "\n" + indent)
+            if (block_site and not selection.endswith(("\n", "\r\n"))
+                    and suffix.lstrip(CURSOR_MARKER)
+                    and not suffix.lstrip(CURSOR_MARKER).startswith("\n")):
+                selected += "\n" + indent
+        body += selected + suffix
     marker = body.find(CURSOR_MARKER)
     if marker < 0:
         return body, len(body)

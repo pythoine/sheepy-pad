@@ -74,12 +74,13 @@ def parse_environment_lines(text: str) -> dict[str, str]:
     """Parse KEY=value lines used by the environment-profile editor."""
     result: dict[str, str] = {}
     for line_number, raw_line in enumerate(text.splitlines(), 1):
-        line = raw_line.strip()
-        if not line or line.startswith("#"):
+        # Whitespace in a value is meaningful. Inspect only a stripped copy
+        # when deciding whether this is an empty or comment line.
+        if not raw_line.strip() or raw_line.lstrip().startswith("#"):
             continue
-        if "=" not in line:
+        if "=" not in raw_line:
             raise ValueError(f"Line {line_number} must use NAME=value format.")
-        key, value = line.split("=", 1)
+        key, value = raw_line.split("=", 1)
         key = key.strip()
         if not _ENVIRONMENT_KEY.fullmatch(key):
             raise ValueError(f"Line {line_number} has an invalid variable name: {key!r}.")
@@ -96,16 +97,38 @@ def format_environment_lines(values: dict[str, str]) -> str:
     return "\n".join(f"{key}={values[key]}" for key in sorted(values))
 
 
+def validated_working_directory(value: str | Path) -> Path:
+    """Resolve an explicitly supplied, existing directory; never accept blank as cwd.
+
+    The caller decides whether to use the script folder or a custom directory.
+    Blank and ambiguous current-process-directory inputs are not valid custom paths.
+    """
+    raw = str(value).strip()
+    if not raw or Path(raw) == Path("."):
+        raise ValueError("Choose an explicit existing working directory; blank or '.' is not valid.")
+    try:
+        candidate = Path(raw).expanduser().resolve(strict=True)
+        if not candidate.is_dir():
+            raise ValueError("The selected working directory is not a directory.")
+    except (OSError, RuntimeError) as error:
+        raise ValueError(f"The working directory is unavailable: {error}") from error
+    return candidate
+
+
 def normalise_environment_profiles(value: object) -> dict[str, dict[str, str]]:
     """Return a bounded, JSON-safe environment-profile mapping."""
     profiles: dict[str, dict[str, str]] = {"Default": {}}
     if not isinstance(value, dict):
         return profiles
-    for raw_name, raw_values in list(value.items())[:8]:
+    # Default occupies one of the eight available slots, regardless of
+    # the input mapping order. Never produce a ninth profile on reload.
+    for raw_name, raw_values in value.items():
         if not isinstance(raw_name, str) or not isinstance(raw_values, dict):
             continue
         name = raw_name.strip()
         if not name or len(name) > 64:
+            continue
+        if name != "Default" and name not in profiles and len(profiles) >= 8:
             continue
         cleaned: dict[str, str] = {}
         for raw_key, raw_value in list(raw_values.items())[:16]:
