@@ -25,8 +25,8 @@ Sheepy Pad is designed for people who want to create, edit, check, and run indiv
 The supported document types are **Python (`.py`)**, **Python Windowed (`.pyw`)**, **Shell (`.sh`)**, **Bash (`.bash`)**, **Zsh (`.zsh`)**, and **Fish (`.fish`)**. Sheepy Pad deliberately does not become a general-purpose text editor, an integrated development environment, or a multi-file workspace manager.
 
 <p align="center">
-<img src="https://raw.githubusercontent.com/pythoine/.github/main/screenshots/sheepy-pad/screenshot-sheepy-launcher.png" alt="Launcher" width="400"/>
-<img src="https://raw.githubusercontent.com/pythoine/.github/main/screenshots/sheepy-pad/screenshot-sheepy-editor.png" alt="Editor" width="400"/>
+<img src="https://raw.githubusercontent.com/pythoine/pythoine.github.io/main/screenshots/sheepy-pad/launcher.png" alt="Launcher" width="400"/>
+<img src="https://raw.githubusercontent.com/pythoine/pythoine.github.io/main/screenshots/sheepy-pad/editor.png" alt="Editor" width="400"/>
 </p>
 
 ## Highlights
