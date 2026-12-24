@@ -2,6 +2,6 @@
 
 APP_NAME = "Sheepy Pad"
 APP_ID = "sheepy-pad"
-APP_VERSION = "0.5.2"
+APP_VERSION = "0.5.4"
 PUBLISHER_ID = "brunonlinespace"
 DESKTOP_ID = "sheepy-pad"

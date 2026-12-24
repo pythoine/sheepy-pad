@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-APPROVED_README_NORMALIZED_SHA256 = "97f341519789caf80b5277708d1d6e726c0633e5e9c1e6f2fc91fdafb4d94747"
+APPROVED_README_NORMALIZED_SHA256 = "b3ac295b46fd480ff54584f53e9277d08ffc2c511a02a39cf9c71ddd167288c2"
 
 
 class SourceRegressionTests(unittest.TestCase):
@@ -17,8 +17,8 @@ class SourceRegressionTests(unittest.TestCase):
         readme_path = ROOT.parent / "README.md"
         self.assertTrue(readme_path.is_file())
         readme_bytes = readme_path.read_bytes()
-        self.assertIn(b"0.5.2", readme_bytes)
-        normalized = readme_bytes.replace(b"0.5.2", b"@VERSION@")
+        self.assertIn(b"0.5.4", readme_bytes)
+        normalized = readme_bytes.replace(b"0.5.4", b"@VERSION@")
         self.assertEqual(
             hashlib.sha256(normalized).hexdigest(),
             APPROVED_README_NORMALIZED_SHA256,
@@ -47,14 +47,14 @@ class SourceRegressionTests(unittest.TestCase):
         manifest = json.loads((ROOT / "sheepy-pad.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest["name"], "Sheepy Pad")
         self.assertEqual(manifest["id"], "sheepy-pad")
-        self.assertEqual(manifest["version"], "0.5.2")
+        self.assertEqual(manifest["version"], "0.5.4")
         self.assertEqual(manifest["publisher_id"], "brunonlinespace")
         self.assertEqual(manifest["desktop_id"], "sheepy-pad")
         self.assertEqual(manifest["tagline"], "Friendly. Fast. Focused.")
         component = json.loads((ROOT.parent / "suite-pythoine-component.json").read_text(encoding="utf-8"))
         self.assertEqual(component["id"], "sheepy-pad")
         self.assertEqual(component["component_kind"], "editor")
-        self.assertEqual(component["version"], "0.5.2")
+        self.assertEqual(component["version"], "0.5.4")
         self.assertEqual(component["extensions"], [".py", ".pyw", ".sh", ".bash", ".zsh", ".fish"])
         self.assertEqual(component["portable_command"], ["main.py"])
         self.assertEqual(component["desktop_id"], "sheepy-pad")
@@ -214,7 +214,8 @@ class SourceRegressionTests(unittest.TestCase):
             'self._library_sidebar_shortcut_hidden = bool(hidden)',
             'self.set_library_sidebar_hidden(not self._library_sidebar_shortcut_hidden)',
             'lambda: self.window.set_library_sidebar_hidden(True)',
-            'QKeySequence("Ctrl+L")',
+            'QKeySequence("F9")',
+            'QKeySequence("Shift+F9")',
             'QKeySequence("Ctrl+Shift+E")',
             'QKeySequence("F2")',
             'QKeySequence("Ctrl+Shift+D")',
@@ -248,7 +249,10 @@ class SourceRegressionTests(unittest.TestCase):
         apply_library_source = app_source[apply_library_start:apply_library_end]
         self.assertIn('or self._library_sidebar_shortcut_hidden', apply_library_source)
         self.assertIn('or not self.document_active', apply_library_source)
-        self.assertNotIn('set_library_position("disabled")', app_source)
+        hide_source = app_source.split("    def set_library_sidebar_hidden(", 1)[1].split("    def show_library_dialog(", 1)[0]
+        toggle_source = app_source.split("    def toggle_library_shortcut(", 1)[1].split("    def cycle_library_position(", 1)[0]
+        self.assertNotIn('set_library_position("disabled")', hide_source + toggle_source)
+        self.assertNotIn('QKeySequence("Ctrl+L")', app_source)
 
     def test_r5_sidebar_management_buttons_are_floating_only(self) -> None:
         app_source = (ROOT / "app.py").read_text(encoding="utf-8")

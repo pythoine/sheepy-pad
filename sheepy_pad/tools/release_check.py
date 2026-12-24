@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Static release checks for Sheepy Pad 0.5.2."""
+"""Static release checks for Sheepy Pad 0.5.4."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ ICON_SIZES = (16, 24, 32, 48, 64, 128, 256, 512)
 OFFICIAL_MASTER_SHA256 = "9e6a96bccacfa8019a7cd8f6439895841204255a0e5dc9d81eb8d8d82117bb5a"
 IGNORED_GENERATED_DIRS = {".git", ".venv", "venv", "build", "dist"}
 # Approved public README, normalised only for future release-version changes.
-APPROVED_README_NORMALIZED_SHA256 = "97f341519789caf80b5277708d1d6e726c0633e5e9c1e6f2fc91fdafb4d94747"
+APPROVED_README_NORMALIZED_SHA256 = "b3ac295b46fd480ff54584f53e9277d08ffc2c511a02a39cf9c71ddd167288c2"
 
 
 def fail(message: str) -> None:
@@ -78,9 +78,9 @@ def main() -> int:
     if not readme.is_file():
         fail("approved public source-root README.md is missing")
     readme_bytes = readme.read_bytes()
-    if b"0.5.2" not in readme_bytes:
-        fail("public README is not updated to release 0.5.2")
-    normalized_readme = readme_bytes.replace(b"0.5.2", b"@VERSION@")
+    if b"0.5.4" not in readme_bytes:
+        fail("public README is not updated to release 0.5.4")
+    normalized_readme = readme_bytes.replace(b"0.5.4", b"@VERSION@")
     if hashlib.sha256(normalized_readme).hexdigest() != APPROVED_README_NORMALIZED_SHA256:
         fail("locked public README.md changed beyond release version numbers")
 
@@ -103,8 +103,8 @@ def main() -> int:
     init_source = (PROGRAM_ROOT / "__init__.py").read_text(encoding="utf-8")
     if 'APP_NAME = "Sheepy Pad"' not in init_source:
         fail("canonical application name is not Sheepy Pad")
-    if 'APP_VERSION = "0.5.2"' not in init_source:
-        fail("canonical application version is not 0.5.2")
+    if 'APP_VERSION = "0.5.4"' not in init_source:
+        fail("canonical application version is not 0.5.4")
     for fragment in (
         'APP_ID = "sheepy-pad"',
         'PUBLISHER_ID = "brunonlinespace"',
@@ -122,7 +122,7 @@ def main() -> int:
     expected_identity = {
         "name": "Sheepy Pad",
         "id": "sheepy-pad",
-        "version": "0.5.2",
+        "version": "0.5.4",
         "publisher_id": "brunonlinespace",
         "desktop_id": "sheepy-pad",
         "repository": "https://github.com/pythoine/sheepy-pad",
@@ -145,7 +145,7 @@ def main() -> int:
         "extensions": [".py", ".pyw", ".sh", ".bash", ".zsh", ".fish"],
         "portable_command": ["main.py"],
         "icon": "sheepy_pad/assets/icons/sheepy-pad.png",
-        "version": "0.5.2",
+        "version": "0.5.4",
         "publisher": "brunonlinespace",
         "repository": "https://github.com/pythoine/sheepy-pad",
         "desktop_id": "sheepy-pad",
@@ -251,7 +251,8 @@ def main() -> int:
         '"Select Interpreter..."',
         '"Working Directory..."',
         '"Environment Profiles..."',
-        'QKeySequence("Ctrl+L")',
+        'QKeySequence("F9")',
+            'QKeySequence("Shift+F9")',
         'def toggle_library_shortcut(self) -> None:',
         'def set_library_sidebar_hidden(self, hidden: bool) -> None:',
         'self._library_sidebar_shortcut_hidden = bool(hidden)',
@@ -564,7 +565,7 @@ def main() -> int:
     except (ValueError, OSError, UnicodeError) as exc:
         fail(f"canonical source manifest failed verification: {exc}")
 
-    print("Sheepy Pad 0.5.2 release checks passed.")
+    print("Sheepy Pad 0.5.4 release checks passed.")
     return 0
 
 

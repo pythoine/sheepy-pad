@@ -14,7 +14,7 @@
 
 Sheepy Pad is a lightweight desktop editor and launcher for runnable Python and shell scripts. It combines straightforward source editing, syntax-aware presentation, script execution, environment controls, and a type-aware snippet Library without introducing a project database or private source-file format.
 
-Current release: **0.5.2**
+Current release: **0.5.4**
 
 Repository: <https://github.com/pythoine/sheepy-pad>
 
@@ -91,7 +91,7 @@ The code editor provides syntax-coloured source text, optional line numbers and 
 
 **Find** supports live highlighted results, match counts, optional case sensitivity, and next/previous navigation. **Replace** opens a separate modeless dialog with Replace and Replace All controls. **Go to Line** moves directly to a chosen source line.
 
-Search is bounded to **10,000 matches**. Files larger than **25 MiB** are not opened, and oversized saves are rejected. The 0.5.2 editor also avoids excessive blank scrolling below the end of a document and keeps the line-number gutter above a visible horizontal scrollbar.
+Search is bounded to **10,000 matches**. Files larger than **25 MiB** are not opened, and oversized saves are rejected. The 0.5.4 editor also avoids excessive blank scrolling below the end of a document and keeps the line-number gutter above a visible horizontal scrollbar.
 
 ## Script execution
 
@@ -126,9 +126,10 @@ The **Script Library** is a snippet catalogue, not a template or package manager
 
 The catalogue includes **Favourites**, **All**, **Flow**, **Arguments**, **Environment**, **Files**, **Processes**, and **Custom**. Entries provide descriptions, insertion controls, and applicable Syntax/Lint guidance.
 
-- **Run → Library → Library...** (`Ctrl+L`) opens or toggles the Library in its configured presentation.
+- **Run → Library → Library...** (`F9`) opens or toggles the Library in its configured presentation.
 - **View → Library** selects **Left Sidebar**, **Right Sidebar**, or **Floating Only**; Floating Only is the default.
-- The embedded sidebar uses a compact category selector and a small **×**. Closing it hides the sidebar temporarily without changing its saved left/right position; `Ctrl+L` restores it.
+- `Shift+F9` cycles Left Sidebar → Floating → Right Sidebar → Floating → Left Sidebar.
+- The embedded sidebar uses a compact category selector and a small **×**. Closing it saves its hidden state across launches without changing its saved left/right position; `F9` restores it.
 - The floating Library uses tabs and provides custom-snippet management. Those management buttons are intentionally absent from the compact embedded sidebar.
 - Favourites display a leading **★** and remain synchronized with **Run → Library → My Favourites**.
 - Both presentations start on **Favourites** only when the active document type has at least one visible favourite; otherwise they start on **All**. Removing the last applicable favourite causes a selected Favourites view to fall back to All.
@@ -203,7 +204,8 @@ Word Wrap, Line Numbers, Status Bar, Menu Only, Layout, Library placement, and d
 | Select Interpreter | `Ctrl+4` |
 | Working Directory | `Ctrl+5` |
 | Environment Profiles | `Ctrl+6` |
-| Script Library | `Ctrl+L` |
+| Script Library | `F9` |
+| Cycle Library Placement | `Shift+F9` |
 | Stop / Force Stop | `Shift+F5` / `Ctrl+Shift+F5` |
 | Documentation | `F1` |
 

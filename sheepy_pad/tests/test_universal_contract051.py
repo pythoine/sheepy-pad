@@ -27,7 +27,7 @@ class UTS051Tests(unittest.TestCase):
                 env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
             )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, "Sheepy Pad 0.5.2\n")
+        self.assertEqual(result.stdout, "Sheepy Pad 0.5.4\n")
         self.assertEqual(result.stderr, "")
 
     def test_one_canonical_component_with_correct_extensions(self):

@@ -2,7 +2,7 @@
 
 **Friendly. Fast. Focused.**
 
-Sheepy Pad 0.5.2 is a lightweight standalone PyQt6 editor and launcher for runnable Python and shell scripts.
+Sheepy Pad 0.5.4 is a lightweight standalone PyQt6 editor and launcher for runnable Python and shell scripts.
 
 Repository: https://github.com/pythoine/sheepy-pad
 
@@ -26,12 +26,13 @@ Sheepy Pad intentionally remains runnable-script-only; general `.txt`, `.toml`, 
 - Library tabs are **Favourites**, **All**, **Flow**, **Arguments**, **Environment**, **Files**, **Processes**, **Custom**. Snippets are automatically filtered to the active document type and include matching Syntax/Lint guidance.
 - Favourites are persistent and shared between the **Favourites** catalogue and **Run → Library → My Favourites**.
 - User snippets can be added/removed and imported/exported as a bounded `.sheepysnippets` user collection with Merge/Replace handling.
-- **View → Library** is above Layout and offers exactly **Left Sidebar**, **Right Sidebar**, **Floating Only**. Floating Only is the default and leaves **Run → Library → Library...** available as the modeless floating Library. Sidebar mode uses a compact catalogue dropdown and small × close button; × only hides the current sidebar transiently and does not change the saved Left/Right placement. Ctrl+L restores it. Its custom-snippet and import/export management buttons are intentionally omitted. The floating Library remains tabbed and retains those management controls. The embedded sidebar is suppressed on **Start a Document** even when Left/Right is the saved preference, and returns automatically when a document becomes active.
+- **View → Library** is above Layout and offers exactly **Left Sidebar**, **Right Sidebar**, **Floating Only**. Floating Only is the default and leaves **Run → Library → Library...** available as the modeless floating Library. Sidebar mode uses a compact catalogue dropdown and small × close button; × hides the sidebar and remembers that visibility across launches without changing the saved Left/Right placement. F9 restores it. Its custom-snippet and import/export management buttons are intentionally omitted. The floating Library remains tabbed and retains those management controls. The embedded sidebar is suppressed on **Start a Document** even when Left/Right is the saved preference, and respects the saved visibility when a document becomes active.
 - **View → App Drag-and-Drop → Opens on Active Window / Opens on New Window**.
 - **Run → Make/Remove Executable** remains first in Run and uses `Ctrl+Shift+X`; the **Library** submenu now sits directly after **Environment Profiles...** and before the Stop/Force Stop separator.
 - The snippet catalogue is substantially enriched while preserving every prior built-in entry: **156 built-in snippets** across Python/Python Windowed, POSIX shell, Bash, Zsh and Fish, all filtered to the active type with Syntax/Lint guidance.
 - Favourite snippets display a leading **★** in both embedded and floating Library lists, synchronized with **My Favourites**.
-- `Ctrl+L` follows the saved Library view: it toggles the floating Library in **Floating Only**, or temporarily hides/shows the configured left/right sidebar for an active document without changing that saved placement.
+- `Shift+F9` cycles Left Sidebar → Floating → Right Sidebar → Floating → Left Sidebar; the cycle resumes from the saved position.
+- `F9` follows the saved Library view: it toggles the floating Library in **Floating Only**, or hides/shows the configured left/right sidebar for an active document, saving visibility without changing placement.
 - File shortcuts: **Open in External Editor Ctrl+Shift+E**, **Rename F2**, **Duplicate File Ctrl+Shift+D**, **Open Containing Folder Ctrl+Shift+O**. **Properties** and **Delete File** intentionally have no keyboard shortcut.
 - The permanent toolbar Document Type shortcut is removed; document type remains available from **File → Document Type**.
 - Edit harmonisation retains **Duplicate Line / Selection** (`Ctrl+D`) and **Delete Line** (`Ctrl+Shift+K`).

@@ -20,7 +20,7 @@ class AppStreamIdentityTests(unittest.TestCase):
         self.assertEqual(component["desktop_id"], "sheepy-pad")
         self.assertEqual(component["id"], "sheepy-pad")
         self.assertEqual(component["repository"], "https://github.com/pythoine/sheepy-pad")
-        self.assertEqual(component["version"], "0.5.2")
+        self.assertEqual(component["version"], "0.5.4")
 
     def test_no_bundled_packaging_or_breeze_restored(self):
         self.assertFalse((ROOT / "sheepy_pad" / "packaging").exists())

@@ -62,8 +62,8 @@ class SourceWorkflowTests(unittest.TestCase):
         a=self.root_readme.index('## What Sheepy Pad is')
         b=self.root_readme.index('## Highlights')
         section=self.root_readme[a:b]
-        self.assertIn('https://raw.githubusercontent.com/pythoine/.github/main/screenshots/sheepy-pad/screenshot-sheepy-launcher.png',section)
-        self.assertIn('https://raw.githubusercontent.com/pythoine/.github/main/screenshots/sheepy-pad/screenshot-sheepy-editor.png',section)
+        self.assertIn('https://raw.githubusercontent.com/pythoine/pythoine.github.io/main/screenshots/sheepy-pad/launcher.png',section)
+        self.assertIn('https://raw.githubusercontent.com/pythoine/pythoine.github.io/main/screenshots/sheepy-pad/editor.png',section)
 
     def test_packaging_and_breeze_are_absent(self):
         self.assertFalse((PROGRAM/'packaging').exists())

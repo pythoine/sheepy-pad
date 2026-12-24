@@ -1,6 +1,6 @@
 # Sheepy Pad — Source Setup and Validation
 
-Sheepy Pad 0.5.2 is distributed as a source application. It does not include platform-specific distribution or installer scripts.
+Sheepy Pad 0.5.4 is distributed as a source application. It does not include platform-specific distribution or installer scripts.
 
 ## Source layout
 

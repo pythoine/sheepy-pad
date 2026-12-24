@@ -569,6 +569,10 @@ class ScriptLibraryDialog(QDialog):
         self.window = window
         self.setWindowTitle(app_dialog_title("Library"))
         self.setModal(False)
+        # The same window-scoped menu actions also work while this modeless
+        # Library has keyboard focus, without duplicating shortcut bindings.
+        self.addAction(window.library_toggle_action)
+        self.addAction(window.library_cycle_action)
         self.resize(560, 650)
         layout = QVBoxLayout(self)
         self.panel = ScriptLibraryPanel(window, self, compact=False)
@@ -863,8 +867,11 @@ class SheepyPadWindow(QMainWindow):
         self.layout_mode = 1
         self.library_position = "disabled"
         self.library_width = 300
-        # Ctrl+L may temporarily hide a configured Left/Right sidebar without
-        # rewriting the user's View -> Library placement preference.
+        # Floating Only has two positions in the placement cycle; remember
+        # which sidebar follows it, including across relaunches.
+        self.library_cycle_next_sidebar = "left"
+        # Visibility is saved separately from View -> Library placement so
+        # F9 and the sidebar close button remember the user's choice.
         self._library_sidebar_shortcut_hidden = False
         self.custom_library_entries: list[LibraryEntry] = []
         self.library_favourites: list[str] = []
@@ -946,6 +953,9 @@ class SheepyPadWindow(QMainWindow):
         if loaded.get("library_position") in ("left", "right", "disabled"):
             self.library_position = str(loaded["library_position"])
         self.library_width = bounded_int("library_width", 300, 220, 800)
+        if loaded.get("library_cycle_next_sidebar") in ("left", "right"):
+            self.library_cycle_next_sidebar = str(loaded["library_cycle_next_sidebar"])
+        self._library_sidebar_shortcut_hidden = boolean_value("library_sidebar_hidden", False)
         self.custom_library_entries = list(
             custom_entries_from_preferences(loaded.get("custom_library_snippets"))
         )
@@ -1023,6 +1033,8 @@ class SheepyPadWindow(QMainWindow):
             "layout_mode": self.layout_mode,
             "library_position": self.library_position,
             "library_width": self.library_width,
+            "library_cycle_next_sidebar": self.library_cycle_next_sidebar,
+            "library_sidebar_hidden": self._library_sidebar_shortcut_hidden,
             "custom_library_snippets": serialise_custom_entries(self.custom_library_entries),
             "library_favourites": self.library_favourites,
             "default_new_suffix": self.default_new_suffix,
@@ -1451,9 +1463,9 @@ class SheepyPadWindow(QMainWindow):
         if not hasattr(self, "library_sidebar"):
             return
         # Match the established Timblee/JSTS no-document behavior: a saved
-        # Left/Right Sidebar preference is retained, but the embedded Library
-        # is never shown on Start a Document. It returns automatically when a
-        # document becomes active. Floating Library access remains independent.
+        # Placement and visibility are retained, but the embedded Library
+        # is never shown on Start a Document. Active documents respect the
+        # saved visibility. Floating Library access remains independent.
         if (
             self.library_position == "disabled"
             or not self.document_active
@@ -1479,6 +1491,10 @@ class SheepyPadWindow(QMainWindow):
     def set_library_position(self, position: str) -> None:
         if position not in {"left", "right", "disabled"}:
             return
+        if position == "disabled" and self.library_position in ("left", "right"):
+            self.library_cycle_next_sidebar = (
+                "right" if self.library_position == "left" else "left"
+            )
         self.library_position = position
         self._library_sidebar_shortcut_hidden = False
         for value, action in self.library_position_actions.items():
@@ -1489,11 +1505,12 @@ class SheepyPadWindow(QMainWindow):
         self._save_preferences()
 
     def set_library_sidebar_hidden(self, hidden: bool) -> None:
-        """Transiently hide/show a configured sidebar without changing placement."""
+        """Persistently hide/show a configured sidebar without changing placement."""
         if self.library_position == "disabled":
             return
         self._library_sidebar_shortcut_hidden = bool(hidden)
         self._apply_library_position()
+        self._save_preferences()
 
     def show_library_dialog(self) -> None:
         if self.library_dialog is None:
@@ -1523,6 +1540,17 @@ class SheepyPadWindow(QMainWindow):
             return
 
         self.set_library_sidebar_hidden(not self._library_sidebar_shortcut_hidden)
+
+    def cycle_library_position(self) -> None:
+        """Cycle Left → Floating → Right → Floating → Left."""
+        if self.library_position in ("left", "right"):
+            self.set_library_position("disabled")
+            self.show_library_dialog()
+        else:
+            if self.library_dialog is not None and self.library_dialog.isVisible():
+                self.library_dialog.close()
+                self.activateWindow()
+            self.set_library_position(self.library_cycle_next_sidebar)
 
     def _sync_library_context(self) -> None:
         if hasattr(self, "library_sidebar"):
@@ -2352,7 +2380,13 @@ class SheepyPadWindow(QMainWindow):
             self.library_menu,
             "Library...",
             self.toggle_library_shortcut,
-            QKeySequence("Ctrl+L"),
+            QKeySequence("F9"),
+        )
+        self.library_cycle_action = self._add_action(
+            self.library_menu,
+            "Cycle Library Placement",
+            self.cycle_library_position,
+            QKeySequence("Shift+F9"),
         )
         self.library_menu.addSeparator()
         self._add_action(
@@ -2797,8 +2831,8 @@ class SheepyPadWindow(QMainWindow):
                 action.setEnabled(self.document_active)
         if hasattr(self, "view_only_action"):
             self.view_only_action.setEnabled(self.document_active)
-        # Re-evaluate the saved Library placement whenever document state
-        # changes: no-document hides the sidebar; active documents restore it.
+        # Re-evaluate placement and saved visibility whenever document state
+        # changes; Start a Document hides the sidebar without saving that hide.
         self._apply_library_position()
         self._update_edit_action_state()
         self._update_file_action_state()

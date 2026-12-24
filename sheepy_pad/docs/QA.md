@@ -1,4 +1,4 @@
-# Sheepy Pad 0.5.2 — Source-only acceptance matrix
+# Sheepy Pad 0.5.4 — Source-only acceptance matrix
 
 - F1 / Help → Documentation opens source-root `README.md` through the host file association; internal technical notes are not opened.
 - Keyboard Shortcuts shows current QAction shortcuts from File, Edit, View, Run, Help plus actual window Find actions; no hard-coded shortcut inventory.
@@ -25,13 +25,15 @@
 | LIB-09 | Custom | Add/remove a custom snippet using `[[selection]]`/`[[cursor]]`. | Custom tab updates and insertion follows the active document type. |
 | LIB-10 | Transfer | Export/import `.sheepysnippets`; test Merge, Replace and Cancel. | Only custom snippets/favourites form the user collection; bounded validation and safe replacement behavior apply. |
 | LIB-11 | Sidebar | Cycle **Left Sidebar**, **Right Sidebar**, **Floating Only**, resize, restart. | Labels/placement match Timblee; position and useful width persist; Floating Only hides embedded panel but **Run → Library → Library...** still opens. |
-| LIB-12 | Sidebar controls | Enable Left/Right Sidebar. | Sidebar uses a compact catalogue dropdown (not tabs) and a small × close button; × transiently hides the sidebar without changing the saved Left/Right placement. Ctrl+L restores that same sidebar. Floating Library remains tabbed. |
-| LIB-13 | No-document sidebar | Save Left or Right Sidebar, close/reopen to Start a Document, then create/open a script. | Embedded Library is hidden on Start a Document without changing the saved placement; it reappears automatically once a document is active. |
+| LIB-12 | Sidebar controls | Enable Left/Right Sidebar. | Sidebar uses a compact catalogue dropdown (not tabs) and a small × close button; × hides the sidebar across relaunches without changing the saved Left/Right placement. F9 restores that same sidebar. Floating Library remains tabbed. |
+| LIB-13 | No-document sidebar | Save Left or Right Sidebar, close/reopen to Start a Document, then create/open a script. | Embedded Library is hidden on Start a Document without changing the saved placement; once a document is active, the saved visibility is restored. |
 | LIB-14 | Split geometry | Test both split layouts with Left Sidebar and Right Sidebar. | Sidebar spans the full workspace height; split Find bar is confined to the editor column at its configured top/bottom edge. |
 | LIB-15 | Catalogue depth | Inspect/search every runnable type and compare against r3 favourites/custom data. | All prior snippets still exist; the enriched catalogue exposes high-frequency Python/Python Windowed, sh, Bash, Zsh and Fish patterns with type-appropriate Syntax/Lint guidance. |
 | LIB-16 | Favourite stars | Favourite and unfavourite entries in sidebar and floating Library. | Favourite rows gain a leading ★ immediately on both surfaces; removing the favourite removes the marker. |
-| LIB-17 | Ctrl+L — Floating | Set **Floating Only**, press `Ctrl+L` twice. | Floating Library opens, then closes. |
-| LIB-18 | Ctrl+L — Sidebar | Set Left/Right Sidebar with an active document, press `Ctrl+L` twice. | Configured sidebar hides then returns without changing the checked View → Library placement. On Start a Document the embedded sidebar remains hidden. |
+| LIB-17 | F9 — Floating | Set **Floating Only**, press `F9` twice. | Floating Library opens, then closes. |
+| LIB-18 | F9 — Sidebar | Set Left/Right Sidebar with an active document, press `F9` twice. | Configured sidebar hides then returns without changing the checked View → Library placement; both states persist across relaunch. On Start a Document the embedded sidebar remains hidden. |
+| LIB-19 | Visibility persistence | For each Left/Right placement, close the sidebar with ×, exit and reopen a script; restore with F9, exit and reopen again. | Sidebar stays hidden after the first relaunch and appears on the same side after the second. Its width and saved placement are retained. |
+| LIB-20 | Shift+F9 — Cycle | With an active document, start at Left Sidebar and press Shift+F9 four times, including while the floating Library has focus. | Floating, Right, Floating, Left; each transition shows only the selected presentation and the saved cycle position survives restart. |
 | LIB-R5 | Sidebar management controls | Compare embedded Left/Right Library with floating Library. | Sidebar omits Add/Remove Custom and Import/Export buttons; floating Library still shows all four controls. |
 | MEN-34 | File shortcuts | Test Properties, External Editor, Rename, Duplicate and Containing Folder; inspect Delete File. | Properties and Delete File have no shortcut; Ctrl+Shift+E, F2, Ctrl+Shift+D and Ctrl+Shift+O work for External Editor, Rename, Duplicate and Containing Folder respectively. |
 | MEN-35 | Run shortcuts | Trigger Run actions from keyboard. | Ctrl+1 Launch in Terminal; Ctrl+Shift+1 Launch as Admin; Ctrl+2 Run with Arguments; Ctrl+3 Syntax / Lint Check; Ctrl+4 Select Interpreter; Ctrl+5 Working Directory; Ctrl+6 Environment Profiles. |

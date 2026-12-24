@@ -15,7 +15,7 @@
     "main.py"
   ],
   "icon": "sheepy_pad/assets/icons/sheepy-pad.png",
-  "version": "0.5.2",
+  "version": "0.5.4",
   "publisher": "brunonlinespace",
   "repository": "https://github.com/pythoine/sheepy-pad",
   "desktop_id": "sheepy-pad",

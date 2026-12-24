@@ -1,3 +1,15 @@
+# Sheepy Pad 0.5.4 — Library Shortcuts
+
+- Adopt the supplied root README and its updated screenshot URLs, with the release number and Library shortcut/visibility details brought up to date.
+- Replace Ctrl+L with F9 for Library visibility. Add Shift+F9 to cycle Left Sidebar → Floating → Right Sidebar → Floating → Left Sidebar, including from the focused floating dialog. Remember the next sidebar across relaunches.
+- Preserve the 0.5.3 sidebar visibility corrective and existing native appearance.
+
+# Sheepy Pad 0.5.3 — Sidebar Visibility Corrective
+
+- Save the embedded Library sidebar's hidden/shown preference independently of Left/Right placement. Both × and Ctrl+L persist visibility using the existing atomic settings store.
+- Keep Start a Document sidebar-free, restore the saved visibility on document activation, and preserve explicit placement selection and Floating Only behaviour. Older configurations without the new boolean retain the existing default.
+- No editor, appearance, packaging, resource or identity changes.
+
 # Sheepy Pad 0.5.2 — AppStream Identity Corrective
 
 - Restore the historical explicit reverse-DNS AppStream ID in the source-root component manifest, separate from the native desktop ID.
